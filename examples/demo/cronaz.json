@@ -1,0 +1,25 @@
+{
+  "app": {
+    "id": "io.cronaz.demo",
+    "name": "Cronaz Demo",
+    "version": "0.1.0",
+    "publisher": "kait",
+    "tagline": "Przykładowa aplikacja zainstalowana przez cronaz na NSIS."
+  },
+  "branding": {
+    "primaryColor": "#4f46e5",
+    "logo": "../../assets/logo.svg"
+  },
+  "payload": {
+    "from": "./payload",
+    "executable": "hello.cmd"
+  },
+  "install": {
+    "defaultDir": "${LOCALAPPDATA}\\Programs\\${appId}",
+    "mode": "per-user"
+  },
+  "output": {
+    "dir": "./dist-installer",
+    "filename": "${name}-Setup-${version}.exe"
+  }
+}
