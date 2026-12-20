@@ -202,7 +202,10 @@ Function .onInit
       ${ElseIf} $Action == "install"
         ReadINIStr $ChosenDir "$PLUGINSDIR\cmd.ini" "cronaz" "installPath"
         ${If} $ChosenDir != ""
-          StrCpy $INSTDIR "$ChosenDir"
+          ExpandEnvStrings $R8 "$ChosenDir"
+          ${If} $R8 != ""
+            StrCpy $INSTDIR "$R8"
+          ${EndIf}
         ${EndIf}
         Delete "$PLUGINSDIR\cmd.ini"
         StrCpy $R9 "1"
