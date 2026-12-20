@@ -1,0 +1,33 @@
+LICENCJA PRZYKŁADOWA — Cronaz Demo (MIT)
+
+Copyright (c) 2026 kait
+
+Niniejszym udziela się bezpłatnie pozwolenia każdej osobie uzyskującej kopię
+tego oprogramowania i powiązanej dokumentacji na korzystanie z oprogramowania
+bez ograniczeń, w tym praw do używania, kopiowania, modyfikowania, łączenia,
+publikowania, dystrybucji i sprzedaży kopii oprogramowania.
+
+Warunki:
+1. Oprogramowanie dostarczane jest w stanie "TAKIM, JAKIM JEST", bez jakiejkolwiek
+   gwarancji wyraźnej lub dorozumianej.
+2. Autor nie ponosi odpowiedzialności za jakiekolwiek szkody wynikające z użycia
+   lub niemożności użycia oprogramowania.
+3. Niniejszy tekst jest przykładem używanym do demonstracji strony license.html
+   z wymuszeniem przewinięcia do końca (mustScroll: true).
+
+---
+Przewiń ten dokument do samego końca, aby odblokować akceptację licencji.
+Powtarzające się sekcje demonstracyjne:
+
+§ 1. Postanowienia ogólne
+Aplikacja Cronaz Demo służy wyłącznie do testowania kreatora instalacji cronaz
+opartego na silniku NSIS i stronach HTML w katalogu installer/pages.
+
+§ 2. Zakres instalacji
+Instalator wypakowuje pliki z folderu payload do wybranej lokalizacji użytkownika
+oraz tworzy plik deinstalatora Uninstall.exe.
+
+§ 3. Aktualizacje i odinstalowanie
+W każdej chwili możesz usunąć aplikację z poziomu deinstalatora.
+
+Koniec tekstu licencji.

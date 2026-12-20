@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{app.name}} — Gotowe</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at top center, color-mix(in srgb, var(--cronaz-primary) 26%, transparent), transparent 50%),
+                  var(--cronaz-bg);
+      color: var(--cronaz-text);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      width: min(680px, 100%);
+      min-height: 440px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+      background: rgba(19, 23, 34, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+    .top { display: flex; justify-content: space-between; align-items: center; }
+    .logo { height: 48px; width: auto; }
+    .step { font-size: 12px; color: rgba(255, 255, 255, 0.55); letter-spacing: 0.08em; text-transform: uppercase; }
+    h1 { font-size: 28px; margin-bottom: 10px; }
+    p { font-size: 15px; line-height: 1.6; color: rgba(255, 255, 255, 0.78); }
+    .path {
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(0, 0, 0, 0.25);
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.72);
+    }
+    a.link {
+      display: inline-block;
+      margin-top: 14px;
+      color: var(--cronaz-accent);
+      font-size: 13.5px;
+      text-decoration: none;
+    }
+    .actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 11px 22px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--cronaz-primary), var(--cronaz-accent));
+      color: #fff;
+    }
+    .btn-ghost {
+      background: transparent;
+      color: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <header class="top">
+      <img class="logo" src="{{branding.logo}}" alt="{{app.name}}" />
+      <span class="step">Krok {{page.index}} / {{page.total}}</span>
+    </header>
+
+    <section>
+      <h1>Zainstalowano {{app.name}}</h1>
+      <p>Wersja {{app.version}} została poprawnie zainstalowana na tym komputerze.</p>
+      <div class="path">Folder: <span data-cronaz-bind="installPath">{{install.defaultDir}}</span></div>
+      <a class="link" href="{{app.publisherUrl}}" target="_blank" rel="noreferrer">Strona projektu ({{app.publisher}})</a>
+    </section>
+
+    <footer class="actions">
+      <button class="btn-ghost" type="button" data-cronaz-action="cancel">Zamknij</button>
+      <button class="btn-primary" type="button" data-cronaz-action="launch">Uruchom {{app.name}}</button>
+    </footer>
+  </main>
+</body>
+</html>

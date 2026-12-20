@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{app.name}} — Powitanie</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at top right, color-mix(in srgb, var(--cronaz-accent) 22%, transparent), transparent 45%),
+                  radial-gradient(circle at bottom left, color-mix(in srgb, var(--cronaz-primary) 24%, transparent), transparent 45%),
+                  var(--cronaz-bg);
+      color: var(--cronaz-text);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      width: min(680px, 100%);
+      min-height: 440px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: rgba(19, 23, 34, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+    .top { display: flex; justify-content: space-between; align-items: center; }
+    .logo { height: 52px; width: auto; object-fit: contain; }
+    .step { font-size: 12px; color: rgba(255, 255, 255, 0.55); letter-spacing: 0.08em; text-transform: uppercase; }
+    .hero { margin: 28px 0; }
+    h1 { font-size: 30px; font-weight: 700; margin-bottom: 10px; }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      margin-bottom: 14px;
+      background: color-mix(in srgb, var(--cronaz-primary) 24%, transparent);
+      border: 1px solid color-mix(in srgb, var(--cronaz-primary) 55%, transparent);
+    }
+    p { font-size: 15px; line-height: 1.6; color: rgba(255, 255, 255, 0.78); max-width: 540px; }
+    .meta { margin-top: 14px; font-size: 13px; color: rgba(255, 255, 255, 0.55); }
+    .actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 11px 22px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--cronaz-primary), var(--cronaz-accent));
+      color: #fff;
+    }
+    .btn-ghost {
+      background: transparent;
+      color: rgba(255, 255, 255, 0.68);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <header class="top">
+      <img class="logo" src="{{branding.logo}}" alt="{{app.name}}" />
+      <span class="step">Krok {{page.index}} / {{page.total}}</span>
+    </header>
+
+    <section class="hero">
+      <span class="badge">Wersja {{app.version}}</span>
+      <h1>Witaj w instalatorze {{app.name}}</h1>
+      <p>{{app.tagline}}</p>
+      <div class="meta">Wydawca: {{app.publisher}}</div>
+    </section>
+
+    <footer class="actions">
+      <button class="btn-ghost" type="button" data-cronaz-action="cancel">Anuluj</button>
+      <button class="btn-primary" type="button" data-cronaz-action="next">Dalej</button>
+    </footer>
+  </main>
+</body>
+</html>

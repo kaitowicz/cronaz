@@ -1,0 +1,8 @@
+POLITYKA PRYWATNOŚCI — Cronaz Demo
+
+Aplikacja demonstracyjna Cronaz Demo:
+- nie zbiera żadnych danych osobowych,
+- nie wysyła telemetrii do zewnętrznych serwerów,
+- zapisuje pliki wyłącznie lokalnie w wybranym folderze instalacji.
+
+Ten krok możesz zaakceptować przyciskiem „Dalej” lub pominąć przyciskiem „Pomiń”.

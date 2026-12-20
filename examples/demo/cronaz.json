@@ -4,11 +4,26 @@
     "name": "Cronaz Demo",
     "version": "0.1.0",
     "publisher": "kait",
+    "publisherUrl": "https://github.com/kaitowicz/cronaz",
     "tagline": "Przykładowa aplikacja zainstalowana przez cronaz na NSIS."
   },
   "branding": {
     "primaryColor": "#4f46e5",
+    "accentColor": "#a855f7",
+    "backgroundColor": "#0b0d14",
+    "textColor": "#f3f4f6",
     "logo": "../../assets/logo.svg"
+  },
+  "pages": {
+    "dir": "installer/pages",
+    "order": ["welcome", "license", "privacy", "options", "progress", "finish"],
+    "license": {
+      "file": "installer/assets/license.txt",
+      "mustScroll": true
+    },
+    "privacy": {
+      "file": "installer/assets/privacy.txt"
+    }
   },
   "payload": {
     "from": "./payload",
@@ -16,7 +31,9 @@
   },
   "install": {
     "defaultDir": "${LOCALAPPDATA}\\Programs\\${appId}",
-    "mode": "per-user"
+    "mode": "per-user",
+    "desktopShortcut": true,
+    "startMenuShortcut": true
   },
   "output": {
     "dir": "./dist-installer",
