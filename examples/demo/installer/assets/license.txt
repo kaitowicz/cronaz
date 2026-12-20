@@ -12,7 +12,7 @@ Warunki:
    gwarancji wyraźnej lub dorozumianej.
 2. Autor nie ponosi odpowiedzialności za jakiekolwiek szkody wynikające z użycia
    lub niemożności użycia oprogramowania.
-3. Niniejszy tekst jest przykładem używanym do demonstracji strony license.html
+3. Niniejszy tekst jest przykładem używanym do demonstracji strony license.html.cronaz
    z wymuszeniem przewinięcia do końca (mustScroll: true).
 
 ---

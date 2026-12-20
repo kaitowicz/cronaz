@@ -412,6 +412,8 @@ const bridgeJS = `/* cronaz-bridge.js — mostek stron HTML <-> host NSIS (WebVi
 })();
 `
 
+const pageFileExt = ".html.cronaz"
+
 var defaultPagesOrder = []string{"welcome", "license", "privacy", "options", "progress", "finish"}
 
 func main() {
@@ -681,10 +683,10 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 
 	total := len(cfg.Pages.Order)
 	for idx, id := range cfg.Pages.Order {
-		srcPath := filepath.Join(pagesSrcDir, id+".html")
+		srcPath := filepath.Join(pagesSrcDir, id+pageFileExt)
 		raw, err := os.ReadFile(srcPath)
 		if err != nil {
-			return 0, fmt.Errorf("brak strony HTML %s: %w", srcPath, err)
+			return 0, fmt.Errorf("brak strony %s (wymagane rozszerzenie %s): %w", srcPath, pageFileExt, err)
 		}
 
 		vars := map[string]string{
@@ -832,14 +834,39 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	if info, err := os.Stat(pagesDir); err != nil || !info.IsDir() {
 		errs = append(errs, fmt.Sprintf("pages.dir nie istnieje lub nie jest folderem: %s", pagesDir))
 	} else {
+		reportedWrongExt := map[string]bool{}
+		if entries, err := os.ReadDir(pagesDir); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				name := e.Name()
+				lower := strings.ToLower(name)
+				if strings.HasSuffix(lower, ".html") || strings.HasSuffix(lower, ".htm") {
+					base := strings.TrimSuffix(name, filepath.Ext(name))
+					expected := base + pageFileExt
+					reportedWrongExt[strings.ToLower(name)] = true
+					errs = append(errs, fmt.Sprintf(
+						"znaleziono %s w %s — strony cronaz muszą mieć rozszerzenie %s (zmień nazwę na %s)",
+						name, pagesDir, pageFileExt, expected,
+					))
+				}
+			}
+		}
+
 		for _, id := range cfg.Pages.Order {
 			if strings.ContainsAny(id, `/\..`) {
 				errs = append(errs, fmt.Sprintf("nieprawidłowa nazwa strony w pages.order: %q", id))
 				continue
 			}
-			p := filepath.Join(pagesDir, id+".html")
+			expectedName := id + pageFileExt
+			p := filepath.Join(pagesDir, expectedName)
 			if _, err := os.Stat(p); err != nil {
-				errs = append(errs, fmt.Sprintf("brak pliku strony HTML: %s", p))
+				legacyName := id + ".html"
+				if reportedWrongExt[strings.ToLower(legacyName)] {
+					continue
+				}
+				errs = append(errs, fmt.Sprintf("brak wymaganego pliku strony: %s (oczekiwana nazwa: %s)", p, expectedName))
 			}
 		}
 	}

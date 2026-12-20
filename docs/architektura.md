@@ -80,15 +80,16 @@ Kluczowe fakty z kodu źródłowego NSIS:
 2. **Silnik instalacji: NSIS 3.11 (`x86-unicode`)**
    - Natywna kompresja payloadu (**LZMA solid** — typowo mniejsze `.exe` niż Electron portable o kilkadziesiąt MB).
    - Natywne `/S` i `/D=ŚCIEŻKA`, natywne `WriteUninstaller`, `CreateShortcut`, `WriteRegStr`/`WriteRegDWORD`.
-3. **Warstwa UI (kreator): strony HTML per ekran (`installer/pages`)**
-   - **Konwencja projektu:** w configu podaje się `pages.dir` (domyślnie `installer/pages`), gdzie każda strona kreatora to osobny plik HTML:
-     - `welcome.html` — powitanie (logo, nazwa, wersja, tagline, przycisk „Dalej”)
-     - `license.html` — licencja (opcjonalne `mustScroll` z zablokowaniem „Dalej/Akceptuję” do przewinięcia)
-     - `privacy.html` — polityka prywatności (przyciski „Dalej” / „Pomiń” zależnie od potrzeb)
-     - `options.html` — wybór folderu instalacji i checkboxów (pulpit, menu Start)
-     - `progress.html` — pasek postępu i aktualna faza instalacji
-     - `finish.html` — podsumowanie, uruchomienie aplikacji i zamknięcie
-   - **Etap bieżący (bez kompilatora C++):** `cronaz build` waliduje i renderuje cały folder `installer/pages`, podstawia zmienne, dołącza mostek `cronaz-bridge.js` oraz `assets/logo.*` i **pakuje gotowy pakiet `ui/` do wnętrza `.exe`** (wypakowywany w `$PLUGINSDIR\cronaz-ui\`). Ponieważ bez kompilatora C++ nie można jeszcze skompilować natywnego pluginu `cronazui.dll`, sam instalator `.exe` używa na razie fallbacku `nsDialogs` (z flagą `--keep-ui` można wygenerować te same strony do `dist-installer/ui/` i przeklikać je w przeglądarce przez wbudowany preview shim).
+3. **Warstwa UI (kreator): strony HTML per ekran (`installer/pages`, rozszerzenie `.html.cronaz`)**
+   - **Konwencja projektu:** w configu podaje się `pages.dir` (domyślnie `installer/pages`), gdzie każda strona kreatora to osobny plik HTML z **wymaganym rozszerzeniem `.html.cronaz`** (w środku zwykły HTML):
+     - `welcome.html.cronaz` — powitanie (logo, nazwa, wersja, tagline, przycisk „Dalej”)
+     - `license.html.cronaz` — licencja (opcjonalne `mustScroll` z zablokowaniem „Dalej/Akceptuję” do przewinięcia)
+     - `privacy.html.cronaz` — polityka prywatności (przyciski „Dalej” / „Pomiń” zależnie od potrzeb)
+     - `options.html.cronaz` — wybór folderu instalacji i checkboxów (pulpit, menu Start)
+     - `progress.html.cronaz` — pasek postępu i aktualna faza instalacji
+     - `finish.html.cronaz` — podsumowanie, uruchomienie aplikacji i zamknięcie
+   - **Walidacja:** `cronaz build` wymaga rozszerzenia `.html.cronaz`. Jeśli w `pages.dir` znajdzie plik `.html` lub `.htm` (np. `welcome.html`), build kończy się błędem z podpowiedzią zmiany nazwy na `welcome.html.cronaz`.
+   - **Etap bieżący (bez kompilatora C++):** `cronaz build` waliduje i renderuje cały folder `installer/pages` (na wyjściu w `ui/pages/` zapisuje już gotowe pliki `*.html` dla silnika przeglądarkowego), podstawia zmienne, dołącza mostek `cronaz-bridge.js` oraz `assets/logo.*` i **pakuje gotowy pakiet `ui/` do wnętrza `.exe`** (wypakowywany w `$PLUGINSDIR\cronaz-ui\`). Ponieważ bez kompilatora C++ nie można jeszcze skompilować natywnego pluginu `cronazui.dll`, sam instalator `.exe` używa na razie fallbacku `nsDialogs` (z flagą `--keep-ui` można wygenerować te same strony do `dist-installer/ui/` i przeklikać je w przeglądarce przez wbudowany preview shim).
    - **Etap docelowy (natywne renderowanie HTML w `.exe`):** mały plugin C++ (`x86-unicode`, np. `cronazui.dll`) osadzający **Microsoft Edge WebView2** w oknie NSIS (runtime jest już obecny w Windows 10/11), wyświetlający spakowane `$PLUGINSDIR\cronaz-ui\pages\*.html`. Jeśli system nie ma WebView2, instalator płynnie spada do fallbacku `nsDialogs`.
    - W trybie `/S` plugin UI w ogóle nie startuje — działa czysty, bezokienkowy NSIS.
 
@@ -179,7 +180,7 @@ cronaz/
 │       ├── cronaz.json       # Przykładowy config (wskazuje installer/pages)
 │       ├── installer/
 │       │   ├── assets/       # Teksty licencji i prywatności
-│       │   └── pages/        # welcome/license/privacy/options/progress/finish.html
+│       │   └── pages/        # welcome/license/privacy/options/progress/finish.html.cronaz
 │       └── payload/          # Przykładowe pliki do spakowania
 ├── tools/
 │   └── nsis/                 # Przenośny NSIS 3.11 (ignorowany przez git)
@@ -193,7 +194,7 @@ cronaz/
 
 ## 6. Kolejne kroki (roadmap)
 
-1. **Zrobione:** klon źródeł NSIS (`vendor/nsis`), przenośny `makensis` 3.11 (`tools/nsis`), `assets/logo.svg`, ten dokument, builder CLI w Go ładujący i pakujący strony HTML z `installer/pages` (zmienne szablonowe + `cronaz-bridge.js` + `manifest.json`), oraz komplet 6 stron HTML w `examples/demo/installer/pages/`.
+1. **Zrobione:** klon źródeł NSIS (`vendor/nsis`), przenośny `makensis` 3.11 (`tools/nsis`), `assets/logo.svg`, ten dokument, builder CLI w Go ładujący i pakujący strony HTML z `installer/pages` (wymagane rozszerzenie `.html.cronaz`, zmienne szablonowe + `cronaz-bridge.js` + `manifest.json`), oraz komplet 6 stron `*.html.cronaz` w `examples/demo/installer/pages/`.
 2. **Etap 2 — plugin C++ `cronazui.dll` (WebView2, `x86-unicode`):** osadzenie WebView2 w oknie NSIS i podpięcie mostka `window.chrome.webview.postMessage` do realnych akcji NSIS (nawigacja, wybór folderu, start sekcji instalacji, postęp na żywo, uruchomienie aplikacji).
 3. **Etap 3 — pełna logika instalacyjna NSIS:** skróty na pulpicie/Menu Start, wpis w Panelu sterowania (`SetRegView 64`), sprawdzanie działającej aplikacji (`tasklist`/mutex), `Uninstall.exe`, podpis `signtool` (`!finalize` / `!uninstfinalize`), ikona `.ico`.
 4. **Etap 4 — ergonomia CLI i dystrybucja:** `cronaz init`, `cronaz check`, testy automatyczne (w tym test instalacji/deinstalacji w trybie `/S /D=...`), opcjonalne wsparcie `hooks` i `maintenance`/`update`.
