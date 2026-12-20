@@ -128,21 +128,24 @@ type payloadEntry struct {
 }
 
 type templateData struct {
-	AppID          string
-	AppName        string
-	AppVersion     string
-	Publisher      string
-	Tagline        string
-	ExecutionLevel string
-	DefaultDir     string
-	PayloadFiles   []payloadEntry
-	UIDir          string
-	UIHostExe      string
-	Executable     string
-	OutFile        string
-	TitleText      string
-	PageCount      int
-	ShowProgress   bool
+	AppID             string
+	AppName           string
+	AppVersion        string
+	Publisher         string
+	Tagline           string
+	ExecutionLevel    string
+	DefaultDir        string
+	PayloadFiles      []payloadEntry
+	UIDir             string
+	UIHostExe         string
+	Executable        string
+	OutFile           string
+	TitleText         string
+	PageCount         int
+	ShowProgress      bool
+	PayloadSizeKB     int64
+	DesktopShortcut   string
+	StartMenuShortcut string
 }
 
 const nsisTemplate = `Unicode true
@@ -159,6 +162,7 @@ RequestExecutionLevel {{.ExecutionLevel}}
 
 !define MUI_ABORTWARNING
 !define MUI_BGCOLOR "FFFFFF"
+{{if eq .ExecutionLevel "admin"}}!define UNINSTALL_ROOT HKLM{{else}}!define UNINSTALL_ROOT HKCU{{end}}
 
 Var Dialog
 Var LabelTitle
@@ -167,6 +171,8 @@ Var LabelPath
 Var LabelUI
 Var Action
 Var ChosenDir
+Var OptDesktop
+Var OptStartMenu
 
 Page custom CronazWelcomePage
 !insertmacro MUI_PAGE_INSTFILES
@@ -174,6 +180,10 @@ Page custom CronazWelcomePage
 !insertmacro MUI_LANGUAGE "Polish"
 
 Function .onInit
+  StrCpy $OptDesktop "{{.DesktopShortcut}}"
+  StrCpy $OptStartMenu "{{.StartMenuShortcut}}"
+{{if eq .ExecutionLevel "admin"}}  SetShellVarContext all
+{{end}}
   ${If} ${Silent}
     Return
   ${EndIf}
@@ -201,11 +211,19 @@ Function .onInit
         Return
       ${ElseIf} $Action == "install"
         ReadINIStr $ChosenDir "$PLUGINSDIR\cmd.ini" "cronaz" "installPath"
+        ReadINIStr $OptDesktop "$PLUGINSDIR\cmd.ini" "cronaz" "desktopShortcut"
+        ReadINIStr $OptStartMenu "$PLUGINSDIR\cmd.ini" "cronaz" "startMenuShortcut"
         ${If} $ChosenDir != ""
           ExpandEnvStrings $R8 "$ChosenDir"
           ${If} $R8 != ""
             StrCpy $INSTDIR "$R8"
           ${EndIf}
+        ${EndIf}
+        ${If} $OptDesktop == ""
+          StrCpy $OptDesktop "{{.DesktopShortcut}}"
+        ${EndIf}
+        ${If} $OptStartMenu == ""
+          StrCpy $OptStartMenu "{{.StartMenuShortcut}}"
         ${EndIf}
         Delete "$PLUGINSDIR\cmd.ini"
         StrCpy $R9 "1"
@@ -234,6 +252,35 @@ Function ExtractPayload
     Sleep 90
   ${EndIf}
 {{end}}
+  ${If} $R9 == "1"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "finalize"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "99"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Konfiguracja skrótów i deinstalatora..."
+    Sleep 60
+  ${EndIf}
+
+  ; Standardowy backend NSIS: skróty, wpis w Zainstalowanych programach, deinstalator.
+  ${If} $OptDesktop == "1"
+    CreateShortcut "$DESKTOP\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"
+  ${EndIf}
+  ${If} $OptStartMenu == "1"
+    CreateShortcut "$SMPROGRAMS\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"
+  ${EndIf}
+
+  SetRegView 64
+  WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "DisplayName" "{{.AppName}}"
+  WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "DisplayVersion" "{{.AppVersion}}"
+  WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "Publisher" "{{.Publisher}}"
+  WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "InstallLocation" "$INSTDIR"
+  WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
+  WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "QuietUninstallString" "$\"$INSTDIR\Uninstall.exe$\" /S"
+  WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "DisplayIcon" "$INSTDIR\{{.Executable}}"
+  WriteRegDWORD ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "EstimatedSize" {{.PayloadSizeKB}}
+  WriteRegDWORD ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "NoModify" 1
+  WriteRegDWORD ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "NoRepair" 1
+
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+
   ${If} $R9 == "1"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "installPath" "$INSTDIR"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "exePath" "$INSTDIR\{{.Executable}}"
@@ -273,6 +320,14 @@ FunctionEnd
 Section "Instalacja" SecMain
   StrCpy $R9 "0"
   Call ExtractPayload
+SectionEnd
+
+Section "Uninstall"
+  Delete "$DESKTOP\{{.AppName}}.lnk"
+  Delete "$SMPROGRAMS\{{.AppName}}.lnk"
+  SetRegView 64
+  DeleteRegKey ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}"
+  RMDir /r "$INSTDIR"
 SectionEnd
 `
 
@@ -598,7 +653,7 @@ func cmdBuild(args []string) error {
 	}
 
 	payloadDir := resolveRel(rootDir, cfg.Payload.From)
-	payloadFiles, err := collectPayloadFiles(payloadDir)
+	payloadFiles, payloadSizeKB, err := collectPayloadFiles(payloadDir)
 	if err != nil {
 		return err
 	}
@@ -644,21 +699,33 @@ func cmdBuild(args []string) error {
 		execLevel = "admin"
 	}
 
+	desktopShortcut := true
+	if cfg.Install.DesktopShortcut != nil {
+		desktopShortcut = *cfg.Install.DesktopShortcut
+	}
+	startMenuShortcut := true
+	if cfg.Install.StartMenuShortcut != nil {
+		startMenuShortcut = *cfg.Install.StartMenuShortcut
+	}
+
 	data := templateData{
-		AppID:          escapeNSIS(cfg.App.ID),
-		AppName:        escapeNSIS(cfg.App.Name),
-		AppVersion:     escapeNSIS(cfg.App.Version),
-		Publisher:      escapeNSIS(cfg.App.Publisher),
-		Tagline:        escapeNSIS(cfg.App.Tagline),
-		ExecutionLevel: execLevel,
-		DefaultDir:     defaultDirNSIS,
-		PayloadFiles:   payloadFiles,
-		UIDir:          escapeNSIS(uiDir),
-		UIHostExe:      escapeNSIS(uiHostExe),
-		Executable:     escapeNSIS(cfg.Payload.Executable),
-		OutFile:        escapeNSIS(outFile),
-		TitleText:      escapeNSIS(fmt.Sprintf("Witaj w instalatorze %s", cfg.App.Name)),
-		PageCount:      pageCount,
+		AppID:             escapeNSIS(cfg.App.ID),
+		AppName:           escapeNSIS(cfg.App.Name),
+		AppVersion:        escapeNSIS(cfg.App.Version),
+		Publisher:         escapeNSIS(cfg.App.Publisher),
+		Tagline:           escapeNSIS(cfg.App.Tagline),
+		ExecutionLevel:    execLevel,
+		DefaultDir:        defaultDirNSIS,
+		PayloadFiles:      payloadFiles,
+		UIDir:             escapeNSIS(uiDir),
+		UIHostExe:         escapeNSIS(uiHostExe),
+		Executable:        escapeNSIS(cfg.Payload.Executable),
+		OutFile:           escapeNSIS(outFile),
+		TitleText:         escapeNSIS(fmt.Sprintf("Witaj w instalatorze %s", cfg.App.Name)),
+		PageCount:         pageCount,
+		PayloadSizeKB:     payloadSizeKB,
+		DesktopShortcut:   nsisFlag(desktopShortcut),
+		StartMenuShortcut: nsisFlag(startMenuShortcut),
 	}
 
 	var buf bytes.Buffer
@@ -709,7 +776,7 @@ func cmdBuild(args []string) error {
 	return nil
 }
 
-func collectPayloadFiles(payloadDir string) ([]payloadEntry, error) {
+func collectPayloadFiles(payloadDir string) ([]payloadEntry, int64, error) {
 	var rels []string
 	err := filepath.WalkDir(payloadDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -726,17 +793,21 @@ func collectPayloadFiles(payloadDir string) ([]payloadEntry, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("nie można przeskanować payloadu %s: %w", payloadDir, err)
+		return nil, 0, fmt.Errorf("nie można przeskanować payloadu %s: %w", payloadDir, err)
 	}
 	if len(rels) == 0 {
-		return nil, fmt.Errorf("folder payloadu jest pusty: %s", payloadDir)
+		return nil, 0, fmt.Errorf("folder payloadu jest pusty: %s", payloadDir)
 	}
 	sort.Strings(rels)
 
 	entries := make([]payloadEntry, 0, len(rels))
 	total := len(rels)
+	var totalSize int64
 	for i, rel := range rels {
 		abs := filepath.Join(payloadDir, rel)
+		if info, err := os.Stat(abs); err == nil {
+			totalSize += info.Size()
+		}
 		relDir := filepath.Dir(rel)
 		if relDir == "." {
 			relDir = ""
@@ -754,7 +825,7 @@ func collectPayloadFiles(payloadDir string) ([]payloadEntry, error) {
 			Total:   total,
 		})
 	}
-	return entries, nil
+	return entries, totalSize / 1024, nil
 }
 
 func resolveOrBuildUIHost(override, tmpDir string) (string, error) {
@@ -1239,6 +1310,13 @@ func resolveInstallDirTokensDisplay(tpl, appID, appName string) string {
 		"${appName}", appName,
 	)
 	return r.Replace(tpl)
+}
+
+func nsisFlag(v bool) string {
+	if v {
+		return "1"
+	}
+	return "0"
 }
 
 func escapeNSIS(s string) string {
