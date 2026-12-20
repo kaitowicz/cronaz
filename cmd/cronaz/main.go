@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/template"
 	"time"
@@ -25,6 +26,7 @@ type Config struct {
 	Pages    PagesConfig    `json:"pages"`
 	Payload  PayloadConfig  `json:"payload"`
 	Install  InstallConfig  `json:"install"`
+	UI       UIConfig       `json:"ui"`
 	Output   OutputConfig   `json:"output"`
 }
 
@@ -43,6 +45,7 @@ type BrandingConfig struct {
 	BackgroundColor string `json:"backgroundColor"`
 	TextColor       string `json:"textColor"`
 	Logo            string `json:"logo"`
+	Icon            string `json:"icon"`
 }
 
 type PagesConfig struct {
@@ -81,6 +84,13 @@ type InstallConfig struct {
 type OutputConfig struct {
 	Dir      string `json:"dir"`
 	Filename string `json:"filename"`
+}
+
+type UIConfig struct {
+	// Mode: "full" (default, WebView2 + pages), "quick" (straight to
+	// the NSIS progressbar, no window), "wizard" (classic NSIS nsDialogs,
+	// no WebView2).
+	Mode string `json:"mode"`
 }
 
 type uiManifest struct {
@@ -136,6 +146,11 @@ type templateData struct {
 	ExecutionLevel    string
 	DefaultDir        string
 	PayloadItems      []payloadItem
+	VerifyFiles       []string
+	ExeRelPath        string
+	ExeImageName      string
+	InstallerIcon     string
+	UIMode            string
 	UIDir             string
 	UIHostExe         string
 	Executable        string
@@ -150,6 +165,7 @@ type templateData struct {
 
 const nsisTemplate = `Unicode true
 SetCompressor /SOLID lzma
+SetOverwrite on
 
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
@@ -162,6 +178,9 @@ RequestExecutionLevel {{.ExecutionLevel}}
 
 !define MUI_ABORTWARNING
 !define MUI_BGCOLOR "FFFFFF"
+{{if .InstallerIcon}}!define MUI_ICON "{{.InstallerIcon}}"
+!define MUI_UNICON "{{.InstallerIcon}}"
+{{end}}
 {{if eq .ExecutionLevel "admin"}}!define UNINSTALL_ROOT HKLM{{else}}!define UNINSTALL_ROOT HKCU{{end}}
 
 Var Dialog
@@ -174,10 +193,10 @@ Var ChosenDir
 Var OptDesktop
 Var OptStartMenu
 
-Page custom CronazWelcomePage
+{{if ne .UIMode "quick"}}Page custom CronazWelcomePage{{end}}
 !insertmacro MUI_PAGE_INSTFILES
 
-!insertmacro MUI_LANGUAGE "Polish"
+!insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
   StrCpy $OptDesktop "{{.DesktopShortcut}}"
@@ -187,7 +206,7 @@ Function .onInit
   ${If} ${Silent}
     Return
   ${EndIf}
-
+{{if eq .UIMode "full"}}
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\cronaz-ui"
   File /r "{{.UIDir}}\*.*"
@@ -200,7 +219,7 @@ Function .onInit
 
   Exec '"$PLUGINSDIR\cronaz-ui.exe" -ui "$PLUGINSDIR\cronaz-ui" -ipc "$PLUGINSDIR"'
 
-  ; Pętla IPC z oknem WebView2 (cmd.ini -> akcje, progress.ini -> prawdziwy postęp)
+  ; IPC loop with the WebView2 window (cmd.ini -> actions, progress.ini -> real progress)
   ${Do}
     Sleep 80
     ${If} ${FileExists} "$PLUGINSDIR\cmd.ini"
@@ -226,6 +245,7 @@ Function .onInit
           StrCpy $OptStartMenu "{{.StartMenuShortcut}}"
         ${EndIf}
         Delete "$PLUGINSDIR\cmd.ini"
+        Call KillRunningApp
         StrCpy $R9 "1"
         Call ExtractPayload
       ${ElseIf} $Action == "cancel"
@@ -239,7 +259,19 @@ Function .onInit
       ${EndIf}
     ${EndIf}
   ${Loop}
+{{else}}
+  Return
+{{end}}
 FunctionEnd
+
+; Kills the running instance of the app so File doesn't lose files
+; locked by a process (reinstall/upgrade while the app is running).
+Function KillRunningApp
+{{if .ExeImageName}}  ${If} ${FileExists} "$INSTDIR\{{.ExeRelPath}}"
+    nsExec::ExecToLog 'taskkill /F /IM "{{.ExeImageName}}"'
+    Sleep 400
+  ${EndIf}
+{{end}}FunctionEnd
 
 Function ExtractPayload
 {{range .PayloadItems}}
@@ -248,18 +280,41 @@ Function ExtractPayload
   ${If} $R9 == "1"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "extract"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "{{.Percent}}"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Rozpakowywanie: {{.Name}} ({{.Index}}/{{.Total}})"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Extracting: {{.Name}} ({{.Index}}/{{.Total}})"
     Sleep 90
   ${EndIf}
 {{end}}
-  ${If} $R9 == "1"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "finalize"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "99"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Konfiguracja skrótów i deinstalatora..."
-    Sleep 60
+
+  ; Verification: every payload file must exist after extraction.
+  ; File /r may silently skip a file locked by AV or a process.
+  StrCpy $R7 "0"
+  StrCpy $R8 ""
+{{range .VerifyFiles}}  ${IfNot} ${FileExists} "$INSTDIR\{{.}}"
+    IntOp $R7 $R7 + 1
+    ${If} $R7 <= 8
+      StrCpy $R8 "$R8{{.}}; "
+    ${EndIf}
+  ${EndIf}
+{{end}}  ${If} $R7 > 0
+    ${If} $R9 == "1"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "98"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Error: $R7 files missing after installation! ($R8...)"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "error"
+      Sleep 60
+    ${EndIf}
+    SetErrorLevel 2
   ${EndIf}
 
-  ; Standardowy backend NSIS: skróty, wpis w Zainstalowanych programach, deinstalator.
+  ${If} $R9 == "1"
+    ${If} $R7 == "0"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "finalize"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "99"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Configuring shortcuts and uninstaller..."
+      Sleep 60
+    ${EndIf}
+  ${EndIf}
+
+  ; Standard NSIS backend: shortcuts, Add/Remove Programs entry, uninstaller.
   ${If} $OptDesktop == "1"
     CreateShortcut "$DESKTOP\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"
   ${EndIf}
@@ -282,17 +337,19 @@ Function ExtractPayload
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   ${If} $R9 == "1"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "installPath" "$INSTDIR"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "exePath" "$INSTDIR\{{.Executable}}"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "100"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Instalacja zakończona!"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "done"
+    ${If} $R7 == "0"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "installPath" "$INSTDIR"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "exePath" "$INSTDIR\{{.ExeRelPath}}"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "100"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Installation finished!"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "done"
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 
-; Fallback UI (nsDialogs) używany tylko jeśli na maszynie brakuje WebView2 Runtime.
+; Fallback UI (nsDialogs) used only when WebView2 Runtime is missing on the machine.
 Function CronazWelcomePage
-  !insertmacro MUI_HEADER_TEXT "{{.AppName}}" "Instalacja wersji {{.AppVersion}}"
+  !insertmacro MUI_HEADER_TEXT "{{.AppName}}" "Installing version {{.AppVersion}}"
 
   nsDialogs::Create 1018
   Pop $Dialog
@@ -305,19 +362,20 @@ Function CronazWelcomePage
   CreateFont $0 "Segoe UI" 13 700
   SendMessage $LabelTitle ${WM_SETFONT} $0 0
 
-  ${NSD_CreateLabel} 0 36u 100% 30u "{{.Tagline}}$\r$\nWydawca: {{.Publisher}}"
+  ${NSD_CreateLabel} 0 36u 100% 30u "{{.Tagline}}$\r$\nPublisher: {{.Publisher}}"
   Pop $LabelInfo
 
-  ${NSD_CreateLabel} 0 70u 100% 26u "Folder instalacji:$\r$\n$INSTDIR"
+  ${NSD_CreateLabel} 0 70u 100% 26u "Installation folder:$\r$\n$INSTDIR"
   Pop $LabelPath
 
-  ${NSD_CreateLabel} 0 102u 100% 28u "Brak WebView2 Runtime — uruchomiono tryb zgodności nsDialogs.$\r$\nKliknij Dalej, aby rozpakować pliki aplikacji."
+  ${NSD_CreateLabel} 0 102u 100% 28u "{{if eq .UIMode "wizard"}}Basic NSIS installer mode.$\r$\nClick Next to choose a folder and unpack the application files.{{else}}WebView2 Runtime is missing — running in nsDialogs compatibility mode.$\r$\nClick Next to unpack the application files.{{end}}"
   Pop $LabelUI
 
   nsDialogs::Show
 FunctionEnd
 
-Section "Instalacja" SecMain
+Section "Installation" SecMain
+  Call KillRunningApp
   StrCpy $R9 "0"
   Call ExtractPayload
 SectionEnd
@@ -331,7 +389,7 @@ Section "Uninstall"
 SectionEnd
 `
 
-const bridgeJS = `/* cronaz-bridge.js — mostek stron .html.cronaz <-> host WebView2 / NSIS lub tryb podglądu */
+const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and the WebView2 / NSIS host, or preview mode */
 (function () {
   var STORAGE_KEY = 'cronaz_preview_state_v1';
   var manifest = window.__CRONAZ_MANIFEST__ || { app: {}, branding: {}, install: {}, finish: { runApp: true }, pages: [] };
@@ -460,23 +518,23 @@ const bridgeJS = `/* cronaz-bridge.js — mostek stron .html.cronaz <-> host Web
 
   function cancel() {
     if (sendHost('cancel')) return;
-    alert('Tryb podglądu: instalator zostałby zamknięty.');
+    alert('Preview mode: the installer would be closed.');
   }
 
   function close() {
     if (sendHost('close')) return;
-    alert('Tryb podglądu: instalator zostałby zamknięty.');
+    alert('Preview mode: the installer would be closed.');
   }
 
   function launch() {
     if (sendHost('launch')) return;
     var exe = (manifest.install && manifest.install.executable) || 'app';
-    alert('Tryb podglądu: uruchomiono by ' + state.installPath + '\\' + exe);
+    alert('Preview mode: would launch ' + state.installPath + '\\' + exe);
   }
 
   function chooseDir() {
     if (sendHost('chooseDir', { current: state.installPath })) return;
-    var picked = window.prompt('Wybierz folder instalacji (tryb podglądu):', state.installPath);
+    var picked = window.prompt('Choose installation folder (preview mode):', state.installPath);
     if (picked && picked.trim()) {
       setOption('installPath', picked.trim());
     }
@@ -497,9 +555,9 @@ const bridgeJS = `/* cronaz-bridge.js — mostek stron .html.cronaz <-> host Web
 
   function startPreviewProgress() {
     var steps = [
-      { percent: 20, phase: 'extract', message: 'Rozpakowywanie plików aplikacji...' },
-      { percent: 60, phase: 'extract', message: 'Kopiowanie zasobów do folderu docelowego...' },
-      { percent: 100, phase: 'done', message: 'Instalacja zakończona!' }
+      { percent: 20, phase: 'extract', message: 'Extracting application files...' },
+      { percent: 60, phase: 'extract', message: 'Copying resources to the target folder...' },
+      { percent: 100, phase: 'done', message: 'Installation finished!' }
     ];
     var i = 0;
     function tick() {
@@ -604,13 +662,23 @@ func main() {
 	switch os.Args[1] {
 	case "build":
 		if err := cmdBuild(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "cronaz: błąd: %v\n", err)
+			fmt.Fprintf(os.Stderr, "cronaz: error: %v\n", err)
+			os.Exit(1)
+		}
+	case "install":
+		if err := cmdInstall(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "cronaz: error: %v\n", err)
+			os.Exit(1)
+		}
+	case "uninstall":
+		if err := cmdUninstall(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "cronaz: error: %v\n", err)
 			os.Exit(1)
 		}
 	case "help", "-h", "--help":
 		usage()
 	default:
-		fmt.Fprintf(os.Stderr, "cronaz: nieznana komenda %q\n\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "cronaz: unknown command %q\n\n", os.Args[1])
 		usage()
 		os.Exit(2)
 	}
@@ -618,17 +686,19 @@ func main() {
 
 func usage() {
 	logo.Print(os.Stdout)
-	fmt.Println("Użycie:")
-	fmt.Println("  cronaz build -c <sciezka/do/cronaz.json> [--makensis <sciezka>] [--ui-host <sciezka>] [--keep-nsi] [--keep-ui]")
+	fmt.Println("Usage:")
+	fmt.Println("  cronaz build -c <path/to/cronaz.json> [--makensis <path>] [--ui-host <path>] [--keep-nsi] [--keep-ui]")
+	fmt.Println("  cronaz install [--dir <path>] [--no-path]   — installs cronaz to %LOCALAPPDATA%\\Programs\\cronaz and adds it to PATH")
+	fmt.Println("  cronaz uninstall [--dir <path>]           — removes the cronaz installation and its PATH entry")
 }
 
 func cmdBuild(args []string) error {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
-	configPath := fs.String("c", "cronaz.json", "ścieżka do pliku konfiguracyjnego JSON")
-	makensisOverride := fs.String("makensis", "", "opcjonalna ścieżka do makensis.exe")
-	uiHostOverride := fs.String("ui-host", "", "opcjonalna ścieżka do gotowego cronaz-ui.exe")
-	keepNSI := fs.Bool("keep-nsi", false, "zachowaj wygenerowany plik .nsi w katalogu wyjściowym")
-	keepUI := fs.Bool("keep-ui", false, "zachowaj wyrenderowany folder ui/ w katalogu wyjściowym (podgląd HTML)")
+	configPath := fs.String("c", "cronaz.json", "path to the JSON config file")
+	makensisOverride := fs.String("makensis", "", "optional path to makensis.exe")
+	uiHostOverride := fs.String("ui-host", "", "optional path to a prebuilt cronaz-ui.exe")
+	keepNSI := fs.Bool("keep-nsi", false, "keep the generated .nsi file in the output directory")
+	keepUI := fs.Bool("keep-ui", false, "keep the rendered ui/ folder in the output directory (HTML preview)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -638,7 +708,7 @@ func cmdBuild(args []string) error {
 	t0 := time.Now()
 	absConfig, err := filepath.Abs(*configPath)
 	if err != nil {
-		return fmt.Errorf("nieprawidłowa ścieżka configu: %w", err)
+		return fmt.Errorf("invalid config path: %w", err)
 	}
 	rootDir := filepath.Dir(absConfig)
 
@@ -653,14 +723,14 @@ func cmdBuild(args []string) error {
 	}
 
 	payloadDir := resolveRel(rootDir, cfg.Payload.From)
-	payloadItems, payloadSizeKB, err := collectPayloadItems(payloadDir)
+	payloadItems, verifyFiles, payloadSizeKB, err := collectPayloadItems(payloadDir)
 	if err != nil {
 		return err
 	}
 
 	outDir := resolveRel(rootDir, cfg.Output.Dir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return fmt.Errorf("nie można utworzyć katalogu wyjściowego: %w", err)
+		return fmt.Errorf("cannot create output directory: %w", err)
 	}
 
 	tmpDir, err := os.MkdirTemp("", "cronaz-*")
@@ -669,22 +739,31 @@ func cmdBuild(args []string) error {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	var uiDir string
-	if *keepUI {
-		uiDir = filepath.Join(outDir, "ui")
-		_ = os.RemoveAll(uiDir)
-	} else {
-		uiDir = filepath.Join(tmpDir, "ui")
+	uiMode := cfg.UI.Mode
+	if uiMode == "" {
+		uiMode = "full"
 	}
 
-	pageCount, err := stageUIPages(cfg, rootDir, uiDir)
-	if err != nil {
-		return err
-	}
+	var uiDir, uiHostExe string
+	pageCount := 0
+	if uiMode == "full" {
+		if *keepUI {
+			uiDir = filepath.Join(outDir, "ui")
+			_ = os.RemoveAll(uiDir)
+		} else {
+			uiDir = filepath.Join(tmpDir, "ui")
+		}
 
-	uiHostExe, err := resolveOrBuildUIHost(*uiHostOverride, tmpDir)
-	if err != nil {
-		return err
+		var err error
+		pageCount, err = stageUIPages(cfg, rootDir, uiDir)
+		if err != nil {
+			return err
+		}
+
+		uiHostExe, err = resolveOrBuildUIHost(*uiHostOverride, tmpDir)
+		if err != nil {
+			return err
+		}
 	}
 
 	filename := applyTemplate(cfg.Output.Filename, map[string]string{
@@ -708,6 +787,20 @@ func cmdBuild(args []string) error {
 		startMenuShortcut = *cfg.Install.StartMenuShortcut
 	}
 
+	exeRel := ""
+	if rel, err := filepath.Rel(payloadDir, filepath.Join(payloadDir, cfg.Payload.Executable)); err == nil {
+		exeRel = escapeNSIS(rel)
+	}
+
+	installerIcon := ""
+	if cfg.Branding.Icon != "" {
+		iconPath := resolveRel(rootDir, cfg.Branding.Icon)
+		if st, err := os.Stat(iconPath); err != nil || st.IsDir() {
+			return fmt.Errorf("branding.icon does not exist or is not a file: %s", iconPath)
+		}
+		installerIcon = escapeNSIS(iconPath)
+	}
+
 	data := templateData{
 		AppID:             escapeNSIS(cfg.App.ID),
 		AppName:           escapeNSIS(cfg.App.Name),
@@ -717,11 +810,16 @@ func cmdBuild(args []string) error {
 		ExecutionLevel:    execLevel,
 		DefaultDir:        defaultDirNSIS,
 		PayloadItems:      payloadItems,
+		VerifyFiles:       verifyFiles,
+		ExeRelPath:        exeRel,
+		ExeImageName:      escapeNSIS(filepath.Base(cfg.Payload.Executable)),
+		InstallerIcon:     installerIcon,
+		UIMode:            uiMode,
 		UIDir:             escapeNSIS(uiDir),
 		UIHostExe:         escapeNSIS(uiHostExe),
 		Executable:        escapeNSIS(cfg.Payload.Executable),
 		OutFile:           escapeNSIS(outFile),
-		TitleText:         escapeNSIS(fmt.Sprintf("Witaj w instalatorze %s", cfg.App.Name)),
+		TitleText:         escapeNSIS(fmt.Sprintf("Welcome to the %s installer", cfg.App.Name)),
 		PageCount:         pageCount,
 		PayloadSizeKB:     payloadSizeKB,
 		DesktopShortcut:   nsisFlag(desktopShortcut),
@@ -747,46 +845,305 @@ func cmdBuild(args []string) error {
 	}
 
 	if err := os.WriteFile(nsiPath, buf.Bytes(), 0o644); err != nil {
-		return fmt.Errorf("zapis skryptu .nsi nie powiódł się: %w", err)
+		return fmt.Errorf("failed to write .nsi script: %w", err)
 	}
 
 	fmt.Printf("cronaz: config=%s\n", absConfig)
-	fmt.Printf("cronaz: pages=%s (%d stron %s)\n", resolveRel(rootDir, cfg.Pages.Dir), pageCount, pageFileExt)
-	fmt.Printf("cronaz: payload=%s (%d elementów)\n", payloadDir, len(payloadItems))
+	fmt.Printf("cronaz: pages=%s (%d pages %s)\n", resolveRel(rootDir, cfg.Pages.Dir), pageCount, pageFileExt)
+	fmt.Printf("cronaz: payload=%s (%d items)\n", payloadDir, len(payloadItems))
 	fmt.Printf("cronaz: ui-host=%s\n", uiHostExe)
 	fmt.Printf("cronaz: makensis=%s\n", makensisPath)
-	fmt.Printf("cronaz: budowanie %s...\n", outFile)
+	fmt.Printf("cronaz: building %s...\n", outFile)
 
 	cmd := exec.Command(makensisPath, "/V2", nsiPath)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("makensis zwrócił błąd: %w", err)
+		return fmt.Errorf("makensis failed: %w", err)
 	}
 
 	st, err := os.Stat(outFile)
 	if err != nil {
-		return fmt.Errorf("nie znaleziono pliku wynikowego %s: %w", outFile, err)
+		return fmt.Errorf("output file not found %s: %w", outFile, err)
 	}
 
-	fmt.Printf("cronaz: gotowe (%s, %d B, %s)\n", outFile, st.Size(), time.Since(t0).Round(time.Millisecond))
+	fmt.Printf("cronaz: done (%s, %d B, %s)\n", outFile, st.Size(), time.Since(t0).Round(time.Millisecond))
 	if *keepUI {
-		fmt.Printf("cronaz: podgląd stron HTML zapisany w %s\n", filepath.Join(uiDir, "pages", cfg.Pages.Order[0]+".html"))
+		fmt.Printf("cronaz: HTML pages preview saved to %s\n", filepath.Join(uiDir, "pages", cfg.Pages.Order[0]+".html"))
 	}
 	return nil
 }
 
-// collectPayloadItems grupuje payload po elementach najwyższego poziomu
-// (plik -> File, katalog -> File /r) — kanoniczny mechanizm NSIS.
-// Zwraca też łączny rozmiar payloadu w KB (do EstimatedSize).
-func collectPayloadItems(payloadDir string) ([]payloadItem, int64, error) {
-	// Rozmiar i liczba plików na element top-level (do pominięcia pustych katalogów).
+func defaultInstallDir() (string, error) {
+	lad := os.Getenv("LOCALAPPDATA")
+	if lad == "" {
+		return "", errors.New("LOCALAPPDATA environment variable is not set")
+	}
+	return filepath.Join(lad, "Programs", "cronaz"), nil
+}
+
+func cmdInstall(args []string) error {
+	if runtime.GOOS != "windows" {
+		return errors.New("cronaz install is only available on Windows")
+	}
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	dirFlag := fs.String("dir", "", "installation directory (default %LOCALAPPDATA%\\Programs\\cronaz)")
+	noPath := fs.Bool("no-path", false, "do not add the install directory to the user PATH")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	logo.Print(os.Stdout)
+
+	target := *dirFlag
+	if target == "" {
+		d, err := defaultInstallDir()
+		if err != nil {
+			return err
+		}
+		target = d
+	}
+	target, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	exe, err = filepath.Abs(exe)
+	if err != nil {
+		return err
+	}
+
+	tmpDir, err := os.MkdirTemp("", "cronaz-install-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	uiHost, err := resolveOrBuildUIHost("", tmpDir)
+	if err != nil {
+		return err
+	}
+
+	nsisDir, err := findNSISDir(exe)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		return fmt.Errorf("cannot create install directory: %w", err)
+	}
+
+	steps := []struct{ src, dst string }{
+		{exe, filepath.Join(target, "cronaz.exe")},
+		{uiHost, filepath.Join(target, "cronaz-ui.exe")},
+	}
+	for _, s := range steps {
+		if err := copyFile(s.src, s.dst); err != nil {
+			return fmt.Errorf("failed to copy %s: %w", s.src, err)
+		}
+	}
+	nsisDst := filepath.Join(target, "tools", "nsis")
+	if err := copyDir(nsisDir, nsisDst); err != nil {
+		return fmt.Errorf("failed to copy NSIS: %w", err)
+	}
+
+	fmt.Printf("cronaz: installed to %s\n", target)
+
+	if !*noPath {
+		if err := ensureUserPath(target); err != nil {
+			return fmt.Errorf("files installed, but failed to add to PATH: %w", err)
+		}
+		fmt.Printf("cronaz: %s added to user PATH (open a new terminal for it to take effect)\n", target)
+	}
+	return nil
+}
+
+func cmdUninstall(args []string) error {
+	if runtime.GOOS != "windows" {
+		return errors.New("cronaz uninstall is only available on Windows")
+	}
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	dirFlag := fs.String("dir", "", "installation directory (default %LOCALAPPDATA%\\Programs\\cronaz)")
+	keepPath := fs.Bool("keep-path", false, "do not remove the PATH entry")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	logo.Print(os.Stdout)
+
+	target := *dirFlag
+	if target == "" {
+		d, err := defaultInstallDir()
+		if err != nil {
+			return err
+		}
+		target = d
+	}
+	target, err := filepath.Abs(target)
+	if err != nil {
+		return err
+	}
+
+	if !*keepPath {
+		if err := removeUserPath(target); err != nil {
+			return fmt.Errorf("failed to remove PATH entry: %w", err)
+		}
+	}
+	if _, err := os.Stat(target); err == nil {
+		if err := os.RemoveAll(target); err != nil {
+			return fmt.Errorf("failed to remove %s: %w", target, err)
+		}
+		fmt.Printf("cronaz: removed %s\n", target)
+	} else {
+		fmt.Printf("cronaz: %s does not exist — skipping file removal\n", target)
+	}
+	return nil
+}
+
+func findNSISDir(exePath string) (string, error) {
+	exeDir := filepath.Dir(exePath)
+	candidates := []string{
+		filepath.Join(exeDir, "tools", "nsis"),
+		filepath.Join("tools", "nsis"),
+		filepath.Join(exeDir, "..", "tools", "nsis"),
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(filepath.Join(c, "makensis.exe")); err == nil && !st.IsDir() {
+			return filepath.Abs(c)
+		}
+	}
+	return "", errors.New("tools/nsis/makensis.exe not found")
+}
+
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return os.MkdirAll(dst, 0o755)
+		}
+		to := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(to, 0o755)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			return err
+		}
+		return copyFile(path, to)
+	})
+}
+
+// userPathRaw reads the value and type (REG_SZ/REG_EXPAND_SZ) of Path from HKCU\Environment.
+func userPathRaw() (value, typ string, err error) {
+	out, err := exec.Command("reg", "query", `HKCU\Environment`, "/v", "Path").Output()
+	if err != nil {
+		return "", "", fmt.Errorf("reg query failed: %w", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "Path") {
+			continue
+		}
+		fields := strings.Fields(line)
+		for _, f := range fields {
+			if strings.HasPrefix(f, "REG_") {
+				typ = f
+				idx := strings.Index(line, f) + len(f)
+				value = strings.TrimSpace(line[idx:])
+				return value, typ, nil
+			}
+		}
+	}
+	return "", "REG_EXPAND_SZ", nil
+}
+
+func pathContains(pathValue, dir string) bool {
+	want := strings.ToLower(strings.TrimRight(filepath.Clean(dir), `\`))
+	for _, p := range strings.Split(pathValue, ";") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if strings.ToLower(strings.TrimRight(filepath.Clean(p), `\`)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func ensureUserPath(dir string) error {
+	value, typ, err := userPathRaw()
+	if err != nil {
+		return err
+	}
+	if pathContains(value, dir) {
+		return nil
+	}
+	if typ == "" {
+		typ = "REG_EXPAND_SZ"
+	}
+	newValue := value
+	if newValue != "" && !strings.HasSuffix(newValue, ";") {
+		newValue += ";"
+	}
+	newValue += dir
+	return exec.Command("reg", "add", `HKCU\Environment`, "/v", "Path", "/t", typ, "/d", newValue, "/f").Run()
+}
+
+func removeUserPath(dir string) error {
+	value, typ, err := userPathRaw()
+	if err != nil {
+		return err
+	}
+	if value == "" {
+		return nil
+	}
+	parts := strings.Split(value, ";")
+	kept := parts[:0]
+	removed := false
+	for _, p := range parts {
+		if pathContains(p, dir) && strings.TrimSpace(p) != "" {
+			removed = true
+			continue
+		}
+		kept = append(kept, p)
+	}
+	if !removed {
+		return nil
+	}
+	newValue := strings.Join(kept, ";")
+	newValue = strings.Trim(newValue, ";")
+	if typ == "" {
+		typ = "REG_EXPAND_SZ"
+	}
+	return exec.Command("reg", "add", `HKCU\Environment`, "/v", "Path", "/t", typ, "/d", newValue, "/f").Run()
+}
+
+// collectPayloadItems groups the payload by top-level entries
+// (file -> File, directory -> File /r) — the canonical NSIS mechanism.
+// It also returns a list of all files (relative to $INSTDIR, for post-extraction
+// verification) and the total payload size in KB (for EstimatedSize).
+func collectPayloadItems(payloadDir string) ([]payloadItem, []string, int64, error) {
+	// Size and file count per top-level item (to skip empty directories).
 	type agg struct {
 		size  int64
 		files int
 	}
 	aggs := map[string]*agg{}
 	var totalSize int64
+	var verifyFiles []string
 	err := filepath.WalkDir(payloadDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -799,6 +1156,7 @@ func collectPayloadItems(payloadDir string) ([]payloadItem, int64, error) {
 		if d.IsDir() {
 			return nil
 		}
+		verifyFiles = append(verifyFiles, escapeNSIS(filepath.FromSlash(filepath.ToSlash(rel))))
 		a := aggs[top]
 		if a == nil {
 			a = &agg{}
@@ -812,22 +1170,22 @@ func collectPayloadItems(payloadDir string) ([]payloadItem, int64, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, 0, fmt.Errorf("nie można przeskanować payloadu %s: %w", payloadDir, err)
+		return nil, nil, 0, fmt.Errorf("cannot scan payload %s: %w", payloadDir, err)
 	}
 
 	topEntries, err := os.ReadDir(payloadDir)
 	if err != nil {
-		return nil, 0, fmt.Errorf("nie można odczytać payloadu %s: %w", payloadDir, err)
+		return nil, nil, 0, fmt.Errorf("cannot read payload %s: %w", payloadDir, err)
 	}
 	if len(topEntries) == 0 {
-		return nil, 0, fmt.Errorf("folder payloadu jest pusty: %s", payloadDir)
+		return nil, nil, 0, fmt.Errorf("payload folder is empty: %s", payloadDir)
 	}
 
 	items := make([]payloadItem, 0, len(topEntries))
 	for _, e := range topEntries {
 		a := aggs[e.Name()]
 		if a == nil || a.files == 0 {
-			continue // pomiń puste katalogi
+			continue // skip empty directories
 		}
 		abs := filepath.Join(payloadDir, e.Name())
 		outDir := ""
@@ -842,7 +1200,7 @@ func collectPayloadItems(payloadDir string) ([]payloadItem, int64, error) {
 		})
 	}
 	if len(items) == 0 {
-		return nil, 0, fmt.Errorf("folder payloadu jest pusty: %s", payloadDir)
+		return nil, nil, 0, fmt.Errorf("payload folder is empty: %s", payloadDir)
 	}
 
 	total := len(items)
@@ -855,30 +1213,36 @@ func collectPayloadItems(payloadDir string) ([]payloadItem, int64, error) {
 		items[i].Index = i + 1
 		items[i].Total = total
 	}
-	return items, totalSize / 1024, nil
+	return items, verifyFiles, totalSize / 1024, nil
 }
 
 func resolveOrBuildUIHost(override, tmpDir string) (string, error) {
 	if override != "" {
 		if _, err := os.Stat(override); err != nil {
-			return "", fmt.Errorf("podany --ui-host nie istnieje: %s", override)
+			return "", fmt.Errorf("specified --ui-host does not exist: %s", override)
 		}
 		return filepath.Abs(override)
 	}
 
 	// Build fresh from cmd/cronaz-ui when available so UI host changes are always picked up.
+	// Look for go.mod both from the cwd and from the directory of the running cronaz.exe.
 	repoRoot := findRepoRoot()
+	if repoRoot == "" {
+		if exe, err := os.Executable(); err == nil {
+			repoRoot = findRepoRootFrom(filepath.Dir(exe))
+		}
+	}
 	if repoRoot != "" {
 		if _, err := os.Stat(filepath.Join(repoRoot, "cmd", "cronaz-ui", "main.go")); err == nil {
 			out := filepath.Join(tmpDir, "cronaz-ui.exe")
-			fmt.Println("cronaz: kompilacja hosta WebView2 (cronaz-ui.exe)...")
+			fmt.Println("cronaz: building WebView2 host (cronaz-ui.exe)...")
 			cmd := exec.Command("go", "build", "-mod=readonly", "-ldflags=-H=windowsgui -s -w", "-o", out, "./cmd/cronaz-ui")
 			cmd.Dir = repoRoot
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=windows")
 			cmd.Stdout = os.Stdout
 			cmd.Stderr = os.Stderr
 			if err := cmd.Run(); err != nil {
-				return "", fmt.Errorf("nie udało się skompilować cronaz-ui.exe: %w", err)
+				return "", fmt.Errorf("failed to build cronaz-ui.exe: %w", err)
 			}
 			return out, nil
 		}
@@ -891,6 +1255,7 @@ func resolveOrBuildUIHost(override, tmpDir string) (string, error) {
 		exeDir := filepath.Dir(exe)
 		candidates = append(candidates,
 			filepath.Join(exeDir, "cronaz-ui.exe"),
+			filepath.Join(exeDir, "build", "cronaz-ui.exe"),
 			filepath.Join(exeDir, "..", "build", "cronaz-ui.exe"),
 		)
 	}
@@ -900,7 +1265,7 @@ func resolveOrBuildUIHost(override, tmpDir string) (string, error) {
 		}
 	}
 
-	return "", errors.New("nie znaleziono źródeł cmd/cronaz-ui ani gotowego cronaz-ui.exe")
+	return "", errors.New("neither cmd/cronaz-ui sources nor a prebuilt cronaz-ui.exe found")
 }
 
 func findRepoRoot() string {
@@ -908,6 +1273,10 @@ func findRepoRoot() string {
 	if err != nil {
 		return ""
 	}
+	return findRepoRootFrom(dir)
+}
+
+func findRepoRootFrom(dir string) string {
 	for i := 0; i < 6; i++ {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
 			return dir
@@ -925,10 +1294,10 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 	pagesOutDir := filepath.Join(uiDir, "pages")
 	assetsOutDir := filepath.Join(uiDir, "assets")
 	if err := os.MkdirAll(pagesOutDir, 0o755); err != nil {
-		return 0, fmt.Errorf("nie można utworzyć katalogu UI: %w", err)
+		return 0, fmt.Errorf("cannot create UI directory: %w", err)
 	}
 	if err := os.MkdirAll(assetsOutDir, 0o755); err != nil {
-		return 0, fmt.Errorf("nie można utworzyć katalogu zasobów UI: %w", err)
+		return 0, fmt.Errorf("cannot create UI assets directory: %w", err)
 	}
 
 	logoRel := ""
@@ -940,7 +1309,7 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 		}
 		logoDst := filepath.Join(assetsOutDir, "logo"+ext)
 		if err := copyFile(logoSrc, logoDst); err != nil {
-			return 0, fmt.Errorf("nie udało się skopiować logo: %w", err)
+			return 0, fmt.Errorf("failed to copy logo: %w", err)
 		}
 		logoRel = "../assets/logo" + ext
 	}
@@ -952,7 +1321,7 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 		if cfg.Pages.License.File != "" {
 			b, err := os.ReadFile(resolveRel(rootDir, cfg.Pages.License.File))
 			if err != nil {
-				return 0, fmt.Errorf("nie można odczytać pliku licencji: %w", err)
+				return 0, fmt.Errorf("cannot read license file: %w", err)
 			}
 			licenseText = string(b)
 		}
@@ -962,7 +1331,7 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 	if cfg.Pages.Privacy != nil && cfg.Pages.Privacy.File != "" {
 		b, err := os.ReadFile(resolveRel(rootDir, cfg.Pages.Privacy.File))
 		if err != nil {
-			return 0, fmt.Errorf("nie można odczytać pliku prywatności: %w", err)
+			return 0, fmt.Errorf("cannot read privacy file: %w", err)
 		}
 		privacyText = string(b)
 	}
@@ -1035,7 +1404,7 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 		srcPath := filepath.Join(pagesSrcDir, id+pageFileExt)
 		raw, err := os.ReadFile(srcPath)
 		if err != nil {
-			return 0, fmt.Errorf("brak strony %s (wymagane rozszerzenie %s): %w", srcPath, pageFileExt, err)
+			return 0, fmt.Errorf("missing page %s (required extension %s): %w", srcPath, pageFileExt, err)
 		}
 
 		vars := map[string]string{
@@ -1064,7 +1433,7 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 		rendered := renderHTML(string(raw), vars, cfg.Branding)
 		dstPath := filepath.Join(pagesOutDir, id+".html")
 		if err := os.WriteFile(dstPath, []byte(rendered), 0o644); err != nil {
-			return 0, fmt.Errorf("nie udało się zapisać strony %s: %w", dstPath, err)
+			return 0, fmt.Errorf("failed to write page %s: %w", dstPath, err)
 		}
 	}
 
@@ -1100,20 +1469,20 @@ func renderHTML(src string, vars map[string]string, brand BrandingConfig) string
 func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, fmt.Errorf("nie można odczytać configu %s: %w", path, err)
+		return Config{}, fmt.Errorf("cannot read config %s: %w", path, err)
 	}
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 
 	var cfg Config
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return Config{}, fmt.Errorf("błąd składni JSON w %s: %w", path, err)
+		return Config{}, fmt.Errorf("JSON syntax error in %s: %w", path, err)
 	}
 
 	if cfg.App.Publisher == "" {
 		cfg.App.Publisher = "Unknown Publisher"
 	}
 	if cfg.App.Tagline == "" {
-		cfg.App.Tagline = fmt.Sprintf("Ten kreator zainstaluje aplikację %s na Twoim komputerze.", cfg.App.Name)
+		cfg.App.Tagline = fmt.Sprintf("This wizard will install %s on your computer.", cfg.App.Name)
 	}
 	if cfg.Branding.PrimaryColor == "" {
 		cfg.Branding.PrimaryColor = "#4f46e5"
@@ -1132,6 +1501,9 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	}
 	if len(cfg.Pages.Order) == 0 {
 		cfg.Pages.Order = append([]string(nil), defaultPagesOrder...)
+	}
+	if cfg.UI.Mode == "" {
+		cfg.UI.Mode = "full"
 	}
 	if cfg.Install.Mode == "" {
 		cfg.Install.Mode = "per-user"
@@ -1152,36 +1524,39 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 
 	var errs []string
 	if strings.TrimSpace(cfg.App.ID) == "" {
-		errs = append(errs, "app.id jest wymagane")
+		errs = append(errs, "app.id is required")
 	}
 	if strings.TrimSpace(cfg.App.Name) == "" {
-		errs = append(errs, "app.name jest wymagane")
+		errs = append(errs, "app.name is required")
 	}
 	if strings.TrimSpace(cfg.App.Version) == "" {
-		errs = append(errs, "app.version jest wymagane")
+		errs = append(errs, "app.version is required")
 	}
 	if cfg.Install.Mode != "per-user" && cfg.Install.Mode != "per-machine" {
-		errs = append(errs, "install.mode musi być 'per-user' albo 'per-machine'")
+		errs = append(errs, "install.mode must be 'per-user' or 'per-machine'")
+	}
+	if cfg.UI.Mode != "full" && cfg.UI.Mode != "quick" && cfg.UI.Mode != "wizard" {
+		errs = append(errs, "ui.mode must be 'full', 'quick' or 'wizard'")
 	}
 	if strings.TrimSpace(cfg.Payload.From) == "" {
-		errs = append(errs, "payload.from jest wymagane")
+		errs = append(errs, "payload.from is required")
 	} else {
 		payloadDir := resolveRel(rootDir, cfg.Payload.From)
 		if info, err := os.Stat(payloadDir); err != nil || !info.IsDir() {
-			errs = append(errs, fmt.Sprintf("payload.from nie istnieje lub nie jest folderem: %s", payloadDir))
+			errs = append(errs, fmt.Sprintf("payload.from does not exist or is not a folder: %s", payloadDir))
 		} else if strings.TrimSpace(cfg.Payload.Executable) == "" {
-			errs = append(errs, "payload.executable jest wymagane")
+			errs = append(errs, "payload.executable is required")
 		} else {
 			exePath := filepath.Join(payloadDir, cfg.Payload.Executable)
 			if _, err := os.Stat(exePath); err != nil {
-				errs = append(errs, fmt.Sprintf("payload.executable nie istnieje: %s", exePath))
+				errs = append(errs, fmt.Sprintf("payload.executable does not exist: %s", exePath))
 			}
 		}
 	}
 
 	pagesDir := resolveRel(rootDir, cfg.Pages.Dir)
 	if info, err := os.Stat(pagesDir); err != nil || !info.IsDir() {
-		errs = append(errs, fmt.Sprintf("pages.dir nie istnieje lub nie jest folderem: %s", pagesDir))
+		errs = append(errs, fmt.Sprintf("pages.dir does not exist or is not a folder: %s", pagesDir))
 	} else {
 		reportedWrongExt := map[string]bool{}
 		if entries, err := os.ReadDir(pagesDir); err == nil {
@@ -1196,7 +1571,7 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 					expected := base + pageFileExt
 					reportedWrongExt[strings.ToLower(name)] = true
 					errs = append(errs, fmt.Sprintf(
-						"znaleziono %s w %s — strony cronaz muszą mieć rozszerzenie %s (zmień nazwę na %s)",
+						"found %s in %s — cronaz pages must use the %s extension (rename to %s)",
 						name, pagesDir, pageFileExt, expected,
 					))
 				}
@@ -1205,7 +1580,7 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 
 		for _, id := range cfg.Pages.Order {
 			if strings.ContainsAny(id, `/\..`) {
-				errs = append(errs, fmt.Sprintf("nieprawidłowa nazwa strony w pages.order: %q", id))
+				errs = append(errs, fmt.Sprintf("invalid page name in pages.order: %q", id))
 				continue
 			}
 			expectedName := id + pageFileExt
@@ -1215,28 +1590,36 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 				if reportedWrongExt[strings.ToLower(legacyName)] {
 					continue
 				}
-				errs = append(errs, fmt.Sprintf("brak wymaganego pliku strony: %s (oczekiwana nazwa: %s)", p, expectedName))
+				errs = append(errs, fmt.Sprintf("missing required page file: %s (expected name: %s)", p, expectedName))
 			}
 		}
 	}
 	if cfg.Branding.Logo != "" {
 		if _, err := os.Stat(resolveRel(rootDir, cfg.Branding.Logo)); err != nil {
-			errs = append(errs, fmt.Sprintf("branding.logo nie istnieje: %s", resolveRel(rootDir, cfg.Branding.Logo)))
+			errs = append(errs, fmt.Sprintf("branding.logo does not exist: %s", resolveRel(rootDir, cfg.Branding.Logo)))
+		}
+	}
+	if cfg.Branding.Icon != "" {
+		iconPath := resolveRel(rootDir, cfg.Branding.Icon)
+		if st, err := os.Stat(iconPath); err != nil || st.IsDir() {
+			errs = append(errs, fmt.Sprintf("branding.icon does not exist or is not a file: %s", iconPath))
+		} else if !strings.EqualFold(filepath.Ext(iconPath), ".ico") {
+			errs = append(errs, fmt.Sprintf("branding.icon must be a .ico file: %s", iconPath))
 		}
 	}
 	if cfg.Pages.License != nil && cfg.Pages.License.File != "" {
 		if _, err := os.Stat(resolveRel(rootDir, cfg.Pages.License.File)); err != nil {
-			errs = append(errs, fmt.Sprintf("pages.license.file nie istnieje: %s", resolveRel(rootDir, cfg.Pages.License.File)))
+			errs = append(errs, fmt.Sprintf("pages.license.file does not exist: %s", resolveRel(rootDir, cfg.Pages.License.File)))
 		}
 	}
 	if cfg.Pages.Privacy != nil && cfg.Pages.Privacy.File != "" {
 		if _, err := os.Stat(resolveRel(rootDir, cfg.Pages.Privacy.File)); err != nil {
-			errs = append(errs, fmt.Sprintf("pages.privacy.file nie istnieje: %s", resolveRel(rootDir, cfg.Pages.Privacy.File)))
+			errs = append(errs, fmt.Sprintf("pages.privacy.file does not exist: %s", resolveRel(rootDir, cfg.Pages.Privacy.File)))
 		}
 	}
 
 	if len(errs) > 0 {
-		return Config{}, errors.New("nieprawidłowy config:\n  - " + strings.Join(errs, "\n  - "))
+		return Config{}, errors.New("invalid config:\n  - " + strings.Join(errs, "\n  - "))
 	}
 
 	return cfg, nil
@@ -1245,7 +1628,7 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 func findMakensis(override string) (string, error) {
 	if override != "" {
 		if _, err := os.Stat(override); err != nil {
-			return "", fmt.Errorf("podany makensis nie istnieje: %s", override)
+			return "", fmt.Errorf("specified makensis does not exist: %s", override)
 		}
 		return filepath.Abs(override)
 	}
@@ -1285,7 +1668,7 @@ func findMakensis(override string) (string, error) {
 		}
 	}
 
-	return "", errors.New("nie znaleziono makensis.exe (sprawdzono --makensis, MAKENSIS, tools/nsis/makensis.exe, PATH i Program Files)")
+	return "", errors.New("makensis.exe not found (checked --makensis, MAKENSIS, tools/nsis/makensis.exe, PATH and Program Files)")
 }
 
 func copyFile(src, dst string) error {

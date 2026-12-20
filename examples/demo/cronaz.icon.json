@@ -1,0 +1,53 @@
+{
+  "app": {
+    "id": "io.cronaz.demo",
+    "name": "Cronaz Demo",
+    "version": "0.1.0",
+    "publisher": "kait",
+    "publisherUrl": "https://github.com/kaitowicz/cronaz",
+    "tagline": "Przyk\u0142adowa aplikacja zainstalowana przez cronaz na NSIS."
+  },
+  "branding": {
+    "primaryColor": "#4f46e5",
+    "accentColor": "#a855f7",
+    "backgroundColor": "#0b0d14",
+    "textColor": "#f3f4f6",
+    "logo": "../../assets/logo.svg",
+    "icon": "assets/icon.ico"
+  },
+  "pages": {
+    "dir": "installer/pages",
+    "order": [
+      "welcome",
+      "license",
+      "privacy",
+      "options",
+      "progress",
+      "finish"
+    ],
+    "license": {
+      "file": "installer/assets/license.txt",
+      "mustScroll": true
+    },
+    "privacy": {
+      "file": "installer/assets/privacy.txt"
+    },
+    "finish": {
+      "runApp": true
+    }
+  },
+  "payload": {
+    "from": "./payload",
+    "executable": "hello.cmd"
+  },
+  "install": {
+    "defaultDir": "${LOCALAPPDATA}\\Programs\\${appId}",
+    "mode": "per-user",
+    "desktopShortcut": true,
+    "startMenuShortcut": true
+  },
+  "output": {
+    "dir": "./dist-icon",
+    "filename": "icon-test.exe"
+  }
+}

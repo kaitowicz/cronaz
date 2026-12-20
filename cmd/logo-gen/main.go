@@ -13,12 +13,17 @@ import (
 	"encoding/xml"
 	"flag"
 	"fmt"
+	"image"
 	"math"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
 )
 
 // --- geometria ---
@@ -401,8 +406,25 @@ type shape struct {
 	rings [][]point
 }
 
+// textItem to tekst SVG (<text>/<tspan>) ztransformowany do współrzędnych
+// viewBox: org to początek linii bazowej, size to wyskość em w jednostkach SVG.
+type textItem struct {
+	org  point
+	size float64
+	str  string
+}
+
+// textParse to stan parsowania bieżącego elementu <text>.
+type textParse struct {
+	m    mat
+	size float64
+	x, y float64
+	str  strings.Builder
+}
+
 type svgParser struct {
 	shapes []shape
+	texts  []textItem
 	vbW    float64
 	vbH    float64
 }
@@ -417,6 +439,7 @@ func parseSVG(path string) (*svgParser, error) {
 	p := &svgParser{}
 	var stack []mat
 	var skipDepth int
+	var inText *textParse
 
 	dec := xml.NewDecoder(f)
 	for {
@@ -425,6 +448,10 @@ func parseSVG(path string) (*svgParser, error) {
 			break
 		}
 		switch t := tok.(type) {
+		case xml.CharData:
+			if inText != nil {
+				inText.str.Write(t)
+			}
 		case xml.StartElement:
 			if skipDepth > 0 {
 				skipDepth++
@@ -529,10 +556,58 @@ func parseSVG(path string) (*svgParser, error) {
 						p.shapes = append(p.shapes, shape{white: isLightFill(style), rings: rings})
 					}
 				}
+			case "tspan":
+				if inText != nil {
+					for _, a := range t.Attr {
+						switch a.Name.Local {
+						case "x":
+							inText.x, _ = strconv.ParseFloat(strings.TrimSuffix(a.Value, "px"), 64)
+						case "y":
+							inText.y, _ = strconv.ParseFloat(strings.TrimSuffix(a.Value, "px"), 64)
+						}
+					}
+				}
 			case "text":
-				skipDepth = 1
+				tp := &textParse{m: ident(), size: 16, x: 0, y: 0}
+				if len(stack) > 0 {
+					tp.m = stack[len(stack)-1]
+				}
+				for _, a := range t.Attr {
+					switch a.Name.Local {
+					case "x":
+						tp.x, _ = strconv.ParseFloat(strings.TrimSuffix(a.Value, "px"), 64)
+					case "y":
+						tp.y, _ = strconv.ParseFloat(strings.TrimSuffix(a.Value, "px"), 64)
+					case "font-size":
+						tp.size, _ = strconv.ParseFloat(strings.TrimSuffix(a.Value, "px"), 64)
+					case "style":
+						if v := styleValue(a.Value, "font-size"); v != "" {
+							tp.size, _ = strconv.ParseFloat(strings.TrimSuffix(v, "px"), 64)
+						}
+					case "transform":
+						tm, err := parseTransform(a.Value)
+						if err != nil {
+							return nil, fmt.Errorf("%s: %w", path, err)
+						}
+						tp.m = mul(tp.m, tm)
+					}
+				}
+				inText = tp
 			}
 		case xml.EndElement:
+			if inText != nil && t.Name.Local == "text" {
+				str := strings.TrimSpace(inText.str.String())
+				if str != "" && inText.size > 0 {
+					scale := math.Hypot(inText.m[0], inText.m[1])
+					p.texts = append(p.texts, textItem{
+						org:  inText.m.apply(point{inText.x, inText.y}),
+						size: inText.size * scale,
+						str:  str,
+					})
+				}
+				inText = nil
+				continue
+			}
 			if skipDepth > 0 {
 				skipDepth--
 				continue
@@ -578,6 +653,17 @@ func parsePolygon(s string) ([][]point, error) {
 		return nil, fmt.Errorf("polygon ma za mało punktów")
 	}
 	return [][]point{ring}, nil
+}
+
+// styleValue wyciąga wartość właściwości z atrybutu style="k:v;...".
+func styleValue(style, prop string) string {
+	for _, decl := range strings.Split(style, ";") {
+		kv := strings.SplitN(decl, ":", 2)
+		if len(kv) == 2 && strings.TrimSpace(kv[0]) == prop {
+			return strings.TrimSpace(kv[1])
+		}
+	}
+	return ""
 }
 
 // isLightFill zwraca true, gdy wypełnienie jest jasne (rgb > ~200).
@@ -635,8 +721,73 @@ const (
 	quadH = 16 // subpikseli siatki na kwadrant w pionie
 )
 
+// drawText rasterzuje elementy <text> na siatkę ink (napis = tusz, jak białe kształty).
+func drawText(ink []bool, gridW, gridH int, texts []textItem, ft *opentype.Font, s, offX, offY float64) {
+	if ft == nil || len(texts) == 0 {
+		return
+	}
+	faces := map[float64]font.Face{}
+	faceFor := func(px float64) font.Face {
+		if f, ok := faces[px]; ok {
+			return f
+		}
+		f, err := opentype.NewFace(ft, &opentype.FaceOptions{Size: px, DPI: 72, Hinting: font.HintingFull})
+		if err != nil {
+			return nil
+		}
+		faces[px] = f
+		return f
+	}
+	for _, ti := range texts {
+		px := ti.size * s
+		if px < 2 {
+			continue
+		}
+		face := faceFor(px)
+		if face == nil {
+			continue
+		}
+		// org to linia bazowa w jednostkach SVG -> subpiksele siatki.
+		dot := fixed.Point26_6{
+			X: fixed.Int26_6(int64(math.Round(ti.org.x*s + offX)) << 6),
+			Y: fixed.Int26_6(int64(math.Round(ti.org.y*s + offY)) << 6),
+		}
+		for _, r := range ti.str {
+			dr, mask, maskp, adv, ok := face.Glyph(dot, r)
+			dot.X += adv
+			if !ok || mask == nil {
+				continue
+			}
+			// dr to prostokąt docelowy w subpikselach siatki;
+			// maskp to punkt maski wyrównany z dr.Min.
+			mb := mask.Bounds()
+			for my := mb.Min.Y; my < mb.Max.Y; my++ {
+				gy := dr.Min.Y + (my - mb.Min.Y) - maskp.Y
+				if gy < 0 || gy >= gridH {
+					continue
+				}
+				for mx := mb.Min.X; mx < mb.Max.X; mx++ {
+					gx := dr.Min.X + (mx - mb.Min.X) - maskp.X
+					if gx < 0 || gx >= gridW {
+						continue
+					}
+					if a := maskAt(mask, mx, my); a > 100 {
+						ink[gy*gridW+gx] = true
+					}
+				}
+			}
+		}
+	}
+}
+
+// maskAt zwraca wartość alpha maski w punkcie (x,y) w jej współrzędnych obrazu.
+func maskAt(m image.Image, x, y int) uint8 {
+	_, _, _, a := m.At(x, y).RGBA()
+	return uint8(a >> 8)
+}
+
 // renderArt renderuje kształty na siatkę i zwraca linie sztuki znakowej.
-func renderArt(shapes []shape, vbW, vbH float64, cols int) []string {
+func renderArt(shapes []shape, texts []textItem, ft *opentype.Font, vbW, vbH float64, cols int) []string {
 	rows := int(math.Round(float64(cols) * vbH * quadW / (vbW * quadH)))
 	gridW := cols * 2 * quadW
 	gridH := rows * 2 * quadH
@@ -680,6 +831,8 @@ func renderArt(shapes []shape, vbW, vbH float64, cols int) []string {
 		fill(xsW, func(px int, v bool) { row[px] = v })
 		fill(xsB, func(px int, v bool) { row[px] = !v })
 	}
+
+	drawText(ink, gridW, gridH, texts, ft, s, offX, offY)
 
 	// indeks = tl*8 + tr*4 + bl*2 + br
 	quadChar := [16]rune{
@@ -809,6 +962,7 @@ func main() {
 	out := flag.String("out", "internal/logo/logo.go", "plik wyjściowy .go")
 	cols := flag.Int("cols", 100, "szerokość logo w znakach terminala")
 	preview := flag.Bool("preview", false, "wypisz podgląd sztuki (bez kolorów) na stdout")
+	fontPath := flag.String("font", `C:\Windows\Fonts\segoeuib.ttf`, "plik TTF do renderowania elementów <text> (pusty = pomiń tekst)")
 	flag.Parse()
 
 	p, err := parseSVG(*in)
@@ -817,7 +971,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	lines := renderArt(p.shapes, p.vbW, p.vbH, *cols)
+	var ft *opentype.Font
+	if *fontPath != "" && len(p.texts) > 0 {
+		if data, err := os.ReadFile(*fontPath); err == nil {
+			if f, err := opentype.Parse(data); err == nil {
+				ft = f
+			} else {
+				fmt.Fprintf(os.Stderr, "logo-gen: ostrzeżenie: nie udało się sparsować fontu %s: %v\n", *fontPath, err)
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "logo-gen: ostrzeżenie: nie znaleziono fontu %s — tekst SVG zostanie pominięty\n", *fontPath)
+		}
+	}
+
+	lines := renderArt(p.shapes, p.texts, ft, p.vbW, p.vbH, *cols)
 	// przytnij puste wiersze na górze i dole
 	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
 		lines = lines[1:]
