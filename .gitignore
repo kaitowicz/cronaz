@@ -1,3 +1,7 @@
 *.exe
 dist/
 build/
+vendor/
+tools/
+dist-installer/
+.freebuff/
