@@ -16,6 +16,8 @@ import (
 	"strings"
 	"text/template"
 	"time"
+
+	"github.com/kaitowicz/cronaz/internal/logo"
 )
 
 type Config struct {
@@ -557,6 +559,7 @@ func main() {
 }
 
 func usage() {
+	logo.Print(os.Stdout)
 	fmt.Println("Użycie:")
 	fmt.Println("  cronaz build -c <sciezka/do/cronaz.json> [--makensis <sciezka>] [--ui-host <sciezka>] [--keep-nsi] [--keep-ui]")
 }
@@ -571,6 +574,8 @@ func cmdBuild(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+
+	logo.Print(os.Stdout)
 
 	t0 := time.Now()
 	absConfig, err := filepath.Abs(*configPath)

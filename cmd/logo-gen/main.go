@@ -1,0 +1,843 @@
+// Command logo-gen renderuje assets/logo.svg do sztuki znakowej na terminal
+// (znaki blokowe ▀▄█▘▝▖▗▚▞▛▜▙▟▌▐) i zapisuje gotowy wynik do internal/logo/logo.go.
+//
+// Użycie (z katalogu głównego repo):
+//
+//	go run ./cmd/logo-gen [-in assets/logo.svg] [-out internal/logo/logo.go] [-cols 80]
+//
+// Generator nie jest uruchamiany przy buildzie cronaz — odpala się ręcznie
+// po każdej zmianie logo.svg.
+package main
+
+import (
+	"encoding/xml"
+	"flag"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// --- geometria ---
+
+type point struct{ x, y float64 }
+
+// mat to macierz 2D [a b c d e f]: x' = a*x + c*y + e, y' = b*x + d*y + f.
+type mat [6]float64
+
+func ident() mat { return mat{1, 0, 0, 1, 0, 0} }
+
+// mul zwraca złożenie m1∘m2 (najpierw m2, potem m1).
+func mul(m1, m2 mat) mat {
+	return mat{
+		m1[0]*m2[0] + m1[2]*m2[1],
+		m1[1]*m2[0] + m1[3]*m2[1],
+		m1[0]*m2[2] + m1[2]*m2[3],
+		m1[1]*m2[2] + m1[3]*m2[3],
+		m1[0]*m2[4] + m1[2]*m2[5] + m1[4],
+		m1[1]*m2[4] + m1[3]*m2[5] + m1[5],
+	}
+}
+
+func (m mat) apply(p point) point {
+	return point{m[0]*p.x + m[2]*p.y + m[4], m[1]*p.x + m[3]*p.y + m[5]}
+}
+
+func parseNumbers(s string) []float64 {
+	var out []float64
+	i := 0
+	for i < len(s) {
+		for i < len(s) && !isNumStart(s[i]) {
+			i++
+		}
+		start := i
+		if i < len(s) && (s[i] == '-' || s[i] == '+') {
+			i++
+		}
+		for i < len(s) && isNumChar(s[i]) {
+			i++
+		}
+		if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+			j := i + 1
+			if j < len(s) && (s[j] == '-' || s[j] == '+') {
+				j++
+			}
+			k := j
+			for k < len(s) && s[k] >= '0' && s[k] <= '9' {
+				k++
+			}
+			if k > j {
+				i = k
+			}
+		}
+		if i > start {
+			if v, err := strconv.ParseFloat(s[start:i], 64); err == nil {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
+func isNumStart(c byte) bool {
+	return c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9')
+}
+
+func isNumChar(c byte) bool {
+	return (c >= '0' && c <= '9') || c == '.'
+}
+
+// parseTransform parsuje atrybut transform="..." (matrix, translate, scale).
+func parseTransform(s string) (mat, error) {
+	m := ident()
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == ',' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		for i < len(s) && isLetter(s[i]) {
+			i++
+		}
+		name := s[start:i]
+		for i < len(s) && s[i] != '(' {
+			i++
+		}
+		if i >= len(s) || s[i] != '(' {
+			return m, fmt.Errorf("zły transform %q", s)
+		}
+		i++
+		depth := 1
+		argStart := i
+		for i < len(s) && depth > 0 {
+			if s[i] == '(' {
+				depth++
+			} else if s[i] == ')' {
+				depth--
+			}
+			i++
+		}
+		args := parseNumbers(s[argStart : i-1])
+		var fm mat
+		switch name {
+		case "matrix":
+			if len(args) != 6 {
+				return m, fmt.Errorf("matrix oczekuje 6 liczb, ma %d", len(args))
+			}
+			fm = mat{args[0], args[1], args[2], args[3], args[4], args[5]}
+		case "translate":
+			if len(args) < 1 || len(args) > 2 {
+				return m, fmt.Errorf("translate oczekuje 1-2 liczb")
+			}
+			y := 0.0
+			if len(args) == 2 {
+				y = args[1]
+			}
+			fm = mat{1, 0, 0, 1, args[0], y}
+		case "scale":
+			if len(args) < 1 || len(args) > 2 {
+				return m, fmt.Errorf("scale oczekuje 1-2 liczb")
+			}
+			sy := args[0]
+			if len(args) == 2 {
+				sy = args[1]
+			}
+			fm = mat{args[0], 0, 0, sy, 0, 0}
+		default:
+			return m, fmt.Errorf("nieobsługiwany transform %q", name)
+		}
+		m = mul(m, fm)
+	}
+	return m, nil
+}
+
+func isLetter(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+// --- parser path commands ---
+
+// pathSeg to jedna komenda path z listą argumentów.
+type pathSeg struct {
+	cmd  byte
+	args []float64
+}
+
+// splitPathCommands tokenizuje atrybut d na komendy z argumentami.
+func splitPathCommands(d string) ([]pathSeg, error) {
+	var segs []pathSeg
+	i := 0
+	nums := func() ([]float64, error) {
+		var out []float64
+		for {
+			for i < len(d) && (d[i] == ' ' || d[i] == ',' || d[i] == '\t' || d[i] == '\n' || d[i] == '\r') {
+				i++
+			}
+			if i >= len(d) || !isNumStart(d[i]) {
+				break
+			}
+			start := i
+			if d[i] == '-' || d[i] == '+' {
+				i++
+			}
+			for i < len(d) && isNumChar(d[i]) {
+				i++
+			}
+			if i < len(d) && (d[i] == 'e' || d[i] == 'E') {
+				j := i + 1
+				if j < len(d) && (d[j] == '-' || d[j] == '+') {
+					j++
+				}
+				k := j
+				for k < len(d) && d[k] >= '0' && d[k] <= '9' {
+					k++
+				}
+				if k > j {
+					i = k
+				}
+			}
+			v, err := strconv.ParseFloat(d[start:i], 64)
+			if err != nil {
+				return nil, fmt.Errorf("zła liczba %q w path", d[start:i])
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	}
+
+	arity := map[byte]int{'M': 2, 'L': 2, 'H': 1, 'V': 1, 'C': 6, 'S': 4, 'Q': 4, 'T': 2, 'A': 7, 'Z': 0}
+	for i < len(d) {
+		for i < len(d) && (d[i] == ' ' || d[i] == ',' || d[i] == '\t' || d[i] == '\n' || d[i] == '\r') {
+			i++
+		}
+		if i >= len(d) {
+			break
+		}
+		if isLetter(d[i]) {
+			c := d[i]
+			i++
+			up := c
+			if c >= 'a' && c <= 'z' {
+				up = c - 'a' + 'A'
+			}
+			n, ok := arity[up]
+			if !ok {
+				return nil, fmt.Errorf("nieobsługiwana komenda path %q", c)
+			}
+			for {
+				args, err := nums()
+				if err != nil {
+					return nil, err
+				}
+				if len(args) == 0 {
+					if up == 'Z' {
+						segs = append(segs, pathSeg{cmd: c})
+					}
+					break
+				}
+				// powtarzanie parametrów co arity; po M kolejne pary = L
+				for len(args) >= n && n > 0 {
+					segs = append(segs, pathSeg{cmd: c, args: args[:n]})
+					args = args[n:]
+					if up == 'M' {
+						c = map[bool]byte{true: 'l', false: 'L'}[c >= 'a' && c <= 'z']
+						up = 'L'
+					}
+				}
+				if len(args) > 0 {
+					return nil, fmt.Errorf("niepełna grupa argumentów dla %q", c)
+				}
+				// kontynuuj, jeśli następny token to liczba
+				save := i
+				for i < len(d) && (d[i] == ' ' || d[i] == ',' || d[i] == '\t' || d[i] == '\n' || d[i] == '\r') {
+					i++
+				}
+				if i >= len(d) || !isNumStart(d[i]) {
+					i = save
+					break
+				}
+			}
+			continue
+		}
+		return nil, fmt.Errorf("nieoczekiwany znak %q w path", d[i])
+	}
+	return segs, nil
+}
+
+// flattenPath zamienia path na pierścienie punktów (krzywe spłaszczone).
+func flattenPath(d string) ([][]point, error) {
+	segs, err := splitPathCommands(d)
+	if err != nil {
+		return nil, err
+	}
+	var rings [][]point
+	var ring []point
+	cx, cy := 0.0, 0.0
+	sx, sy := 0.0, 0.0
+	var c2, q point
+	haveC2, haveQ := false, false
+
+	finish := func() {
+		if len(ring) > 1 {
+			rings = append(rings, ring)
+		}
+		ring = nil
+	}
+	line := func(x, y float64) {
+		cx, cy = x, y
+		ring = append(ring, point{x, y})
+		haveC2, haveQ = false, false
+	}
+	cubic := func(x1, y1, x2, y2, x, y float64) {
+		const n = 14
+		px, py := cx, cy
+		for i := 1; i <= n; i++ {
+			t := float64(i) / n
+			u := 1 - t
+			xi := u*u*u*px + 3*u*u*t*x1 + 3*u*t*t*x2 + t*t*t*x
+			yi := u*u*u*py + 3*u*u*t*y1 + 3*u*t*t*y2 + t*t*t*y
+			cx, cy = xi, yi
+			ring = append(ring, point{xi, yi})
+		}
+		c2 = point{x2, y2}
+		haveC2 = true
+		haveQ = false
+	}
+	quad := func(x1, y1, x, y float64) {
+		const n = 10
+		px, py := cx, cy
+		for i := 1; i <= n; i++ {
+			t := float64(i) / n
+			u := 1 - t
+			xi := u*u*px + 2*u*t*x1 + t*t*x
+			yi := u*u*py + 2*u*t*y1 + t*t*y
+			cx, cy = xi, yi
+			ring = append(ring, point{xi, yi})
+		}
+		q = point{x1, y1}
+		haveQ = true
+		haveC2 = false
+	}
+
+	for _, s := range segs {
+		rel := s.cmd >= 'a' && s.cmd <= 'z'
+		up := s.cmd
+		if rel {
+			up = s.cmd - 'a' + 'A'
+		}
+		ax := func(i int) float64 {
+			v := s.args[i]
+			if rel {
+				v += cx
+			}
+			return v
+		}
+		ay := func(i int) float64 {
+			v := s.args[i+1]
+			if rel {
+				v += cy
+			}
+			return v
+		}
+		switch up {
+		case 'M':
+			finish()
+			x, y := ax(0), ay(0)
+			ring = []point{{x, y}}
+			cx, cy = x, y
+			sx, sy = x, y
+			haveC2, haveQ = false, false
+		case 'L':
+			line(ax(0), ay(0))
+		case 'H':
+			x := s.args[0]
+			if rel {
+				x += cx
+			}
+			line(x, cy)
+		case 'V':
+			y := s.args[0]
+			if rel {
+				y += cy
+			}
+			line(cx, y)
+		case 'C':
+			cubic(ax(0), ay(0), ax(2), ay(2), ax(4), ay(4))
+		case 'S':
+			x1, y1 := cx, cy
+			if haveC2 {
+				x1, y1 = 2*cx-c2.x, 2*cy-c2.y
+			}
+			cubic(x1, y1, ax(0), ay(0), ax(2), ay(2))
+		case 'Q':
+			quad(ax(0), ay(0), ax(2), ay(2))
+		case 'T':
+			x1, y1 := cx, cy
+			if haveQ {
+				x1, y1 = 2*cx-q.x, 2*cy-q.y
+			}
+			quad(x1, y1, ax(0), ay(0))
+		case 'A':
+			return nil, fmt.Errorf("łuki (A) nie są obsługiwane")
+		case 'Z':
+			cx, cy = sx, sy
+			finish()
+		}
+	}
+	finish()
+	return rings, nil
+}
+
+// --- parsowanie SVG ---
+
+type shape struct {
+	white bool
+	rings [][]point
+}
+
+type svgParser struct {
+	shapes []shape
+	vbW    float64
+	vbH    float64
+}
+
+func parseSVG(path string) (*svgParser, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	p := &svgParser{}
+	var stack []mat
+	var skipDepth int
+
+	dec := xml.NewDecoder(f)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if skipDepth > 0 {
+				skipDepth++
+				continue
+			}
+			switch t.Name.Local {
+			case "svg":
+				stack = append(stack, ident())
+				var w, h, vbX, vbY, vbW, vbH float64
+				var hasW, hasH, hasVB bool
+				for _, a := range t.Attr {
+					switch a.Name.Local {
+					case "width":
+						w, _ = strconv.ParseFloat(strings.TrimSuffix(a.Value, "px"), 64)
+						hasW = true
+					case "height":
+						h, _ = strconv.ParseFloat(strings.TrimSuffix(a.Value, "px"), 64)
+						hasH = true
+					case "viewBox":
+						n := parseNumbers(a.Value)
+						if len(n) == 4 {
+							vbX, vbY, vbW, vbH = n[0], n[1], n[2], n[3]
+							hasVB = true
+						}
+					}
+				}
+				if hasVB {
+					p.vbW, p.vbH = vbW, vbH
+					if hasW && hasH && (w != vbW || h != vbH || vbX != 0 || vbY != 0) {
+						sx := w / vbW
+						sy := h / vbH
+						s := sx
+						if sy < sx {
+							s = sy
+						}
+						vm := mat{s, 0, 0, s, (w-vbW*s)/2 - vbX*s, (h-vbH*s)/2 - vbY*s}
+						stack[len(stack)-1] = mul(stack[len(stack)-1], vm)
+					}
+				}
+			case "g":
+				parent := ident()
+				if len(stack) > 0 {
+					parent = stack[len(stack)-1]
+				}
+				m := parent
+				for _, a := range t.Attr {
+					if a.Name.Local == "transform" {
+						tm, err := parseTransform(a.Value)
+						if err != nil {
+							return nil, fmt.Errorf("%s: %w", path, err)
+						}
+						m = mul(parent, tm)
+					}
+				}
+				stack = append(stack, m)
+			case "path", "polygon":
+				if len(stack) == 0 {
+					continue
+				}
+				m := stack[len(stack)-1]
+				var d string
+				var pointsAttr string
+				style := ""
+				skip := false
+				for _, a := range t.Attr {
+					switch a.Name.Local {
+					case "d":
+						d = a.Value
+					case "points":
+						pointsAttr = a.Value
+					case "style":
+						style = a.Value
+					case "transform":
+						tm, err := parseTransform(a.Value)
+						if err != nil {
+							return nil, fmt.Errorf("%s: %w", path, err)
+						}
+						m = mul(m, tm)
+					}
+				}
+				if strings.Contains(style, "fill-opacity: 0") || strings.Contains(style, "fill-opacity:0") ||
+					strings.Contains(style, "fill: none") {
+					skip = true
+				}
+				if !skip {
+					var rings [][]point
+					var err error
+					if t.Name.Local == "path" {
+						rings, err = flattenPath(d)
+					} else {
+						rings, err = parsePolygon(pointsAttr)
+					}
+					if err != nil {
+						return nil, fmt.Errorf("%s: %s: %w", path, t.Name.Local, err)
+					}
+					for i := range rings {
+						for j := range rings[i] {
+							rings[i][j] = m.apply(rings[i][j])
+						}
+					}
+					if len(rings) > 0 {
+						p.shapes = append(p.shapes, shape{white: isLightFill(style), rings: rings})
+					}
+				}
+			case "text":
+				skipDepth = 1
+			}
+		case xml.EndElement:
+			if skipDepth > 0 {
+				skipDepth--
+				continue
+			}
+			switch t.Name.Local {
+			case "svg", "g":
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+			}
+		}
+	}
+	if p.vbW == 0 || p.vbH == 0 {
+		return nil, fmt.Errorf("%s: brak viewBox", path)
+	}
+	return p, nil
+}
+
+// parsePolygon parsuje atrybut points="x,y x,y ...".
+func parsePolygon(s string) ([][]point, error) {
+	var ring []point
+	var cur []float64
+	flush := func() {
+		if len(cur) >= 2 {
+			ring = append(ring, point{cur[0], cur[1]})
+		}
+		cur = cur[:0]
+	}
+	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == ' ' || r == ',' || r == '\t' || r == '\n' || r == '\r'
+	}) {
+		v, err := strconv.ParseFloat(tok, 64)
+		if err != nil {
+			return nil, fmt.Errorf("zła liczba %q w polygon", tok)
+		}
+		cur = append(cur, v)
+		if len(cur) == 2 {
+			flush()
+		}
+	}
+	flush()
+	if len(ring) < 3 {
+		return nil, fmt.Errorf("polygon ma za mało punktów")
+	}
+	return [][]point{ring}, nil
+}
+
+// isLightFill zwraca true, gdy wypełnienie jest jasne (rgb > ~200).
+func isLightFill(style string) bool {
+	idx := strings.Index(style, "fill:")
+	if idx < 0 {
+		return true
+	}
+	rest := style[idx+5:]
+	end := strings.IndexAny(rest, ";}")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	rest = strings.TrimSpace(rest)
+	if strings.HasPrefix(rest, "rgb(") {
+		n := parseNumbers(rest)
+		if len(n) >= 3 {
+			return (n[0]+n[1]+n[2])/3 > 128
+		}
+	}
+	return true
+}
+
+// --- rasteryzacja i sztuka ---
+
+type edge struct{ x1, y1, x2, y2 float64 }
+
+func edgesOf(rings [][]point) []edge {
+	var out []edge
+	for _, ring := range rings {
+		for i := 0; i < len(ring); i++ {
+			a := ring[i]
+			b := ring[(i+1)%len(ring)]
+			out = append(out, edge{a.x, a.y, b.x, b.y})
+		}
+	}
+	return out
+}
+
+// scanRow zwraca posortowane współrzędne przecięć poziomu y z krawędziami.
+func scanRow(edges []edge, y float64, xs []float64) []float64 {
+	xs = xs[:0]
+	for _, e := range edges {
+		if (e.y1 <= y && e.y2 > y) || (e.y2 <= y && e.y1 > y) {
+			t := (y - e.y1) / (e.y2 - e.y1)
+			xs = append(xs, e.x1+t*(e.x2-e.x1))
+		}
+	}
+	sort.Float64s(xs)
+	return xs
+}
+
+const (
+	quadW = 8  // subpikseli siatki na kwadrant w poziomie
+	quadH = 16 // subpikseli siatki na kwadrant w pionie
+)
+
+// renderArt renderuje kształty na siatkę i zwraca linie sztuki znakowej.
+func renderArt(shapes []shape, vbW, vbH float64, cols int) []string {
+	rows := int(math.Round(float64(cols) * vbH * quadW / (vbW * quadH)))
+	gridW := cols * 2 * quadW
+	gridH := rows * 2 * quadH
+
+	s := math.Min(float64(gridW)/vbW, float64(gridH)/vbH)
+	offX := (float64(gridW) - vbW*s) / 2
+	offY := (float64(gridH) - vbH*s) / 2
+
+	var whiteE, blackE []edge
+	for _, sh := range shapes {
+		e := edgesOf(sh.rings)
+		if sh.white {
+			whiteE = append(whiteE, e...)
+		} else {
+			blackE = append(blackE, e...)
+		}
+	}
+
+	ink := make([]bool, gridW*gridH)
+	var xsW, xsB []float64
+	for gy := 0; gy < gridH; gy++ {
+		y := (float64(gy) + 0.5 - offY) / s
+		xsW = scanRow(whiteE, y, xsW)
+		xsB = scanRow(blackE, y, xsB)
+		row := ink[gy*gridW : (gy+1)*gridW]
+		fill := func(xs []float64, set func(int, bool)) {
+			for i := 0; i+1 < len(xs); i += 2 {
+				px0 := int(math.Floor(xs[i]*s + offX - 0.5))
+				px1 := int(math.Ceil(xs[i+1]*s + offX - 0.5))
+				if px0 < 0 {
+					px0 = 0
+				}
+				if px1 > gridW {
+					px1 = gridW
+				}
+				for px := px0; px < px1; px++ {
+					set(px, true)
+				}
+			}
+		}
+		fill(xsW, func(px int, v bool) { row[px] = v })
+		fill(xsB, func(px int, v bool) { row[px] = !v })
+	}
+
+	// indeks = tl*8 + tr*4 + bl*2 + br
+	quadChar := [16]rune{
+		' ', '▗', '▖', '▄', // ---, br, bl, bl+br
+		'▝', '▐', '▞', '▟', // tr, tr+br, tr+bl, tr+bl+br
+		'▘', '▚', '▌', '▙', // tl, tl+br, tl+bl, tl+bl+br
+		'▀', '▜', '▛', '█', // tl+tr, tl+tr+br, tl+tr+bl, all
+	}
+
+	cellW := 2 * quadW
+	cellH := 2 * quadH
+	lines := make([]string, 0, rows)
+	for cy := 0; cy < rows; cy++ {
+		var sb strings.Builder
+		for cx := 0; cx < cols; cx++ {
+			bits := 0
+			// tl=8, tr=4, bl=2, br=1
+			quads := [4]struct{ qx, qy, bit int }{
+				{0, 0, 8}, {1, 0, 4}, {0, 1, 2}, {1, 1, 1},
+			}
+			for _, q := range quads {
+				x0 := cx*cellW + q.qx*quadW
+				y0 := cy*cellH + q.qy*quadH
+				cnt := 0
+				for gy := y0; gy < y0+quadH; gy++ {
+					base := gy * gridW
+					for gx := x0; gx < x0+quadW; gx++ {
+						if ink[base+gx] {
+							cnt++
+						}
+					}
+				}
+				if cnt*2 >= quadW*quadH {
+					bits |= q.bit
+				}
+			}
+			sb.WriteRune(quadChar[bits])
+		}
+		lines = append(lines, strings.TrimRight(sb.String(), " "))
+	}
+	return lines
+}
+
+// --- generowanie pliku .go ---
+
+const logoGoTemplate = `// Code generated by cmd/logo-gen z assets/logo.svg. NIE EDYTUJ —
+// po zmianie logo.svg uruchom: go run ./cmd/logo-gen
+package logo
+
+import (
+	"io"
+	"os"
+	"strings"
+	"sync"
+)
+
+const art = %s
+
+const reset = "\x1b[0m"
+
+// Light zwraca logo w jasnym wariancie (białe wypełnienie rgb(255,255,255))
+// z kolorami ANSI — do terminali o ciemnym tle.
+func Light() string {
+	return "\x1b[38;2;255;255;255m" + art + reset
+}
+
+// Dark zwraca logo w ciemnym wariancie (wypełnienie rgb(0,0,0))
+// z kolorami ANSI — do terminali o jasnym tle.
+func Dark() string {
+	return "\x1b[38;2;0;0;0m" + art + reset
+}
+
+// Plain zwraca samą sztukę znakową bez kodów ANSI.
+func Plain() string {
+	return art
+}
+
+var vtOnce sync.Once
+
+// enableVT włącza przetwarzanie ANSI w konsoli Windows (gdy potrzeba).
+func enableVT() {
+	vtOnce.Do(func() {
+		if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+			return
+		}
+		if err := enableVirtualTerminal(); err != nil {
+			// terminal bez obsługi ANSI — i tak wypiszemy znaki bez kolorów
+		}
+	})
+}
+
+// Print wypisuje logo na w (zwykle os.Stdout). Wybiera wariant jasny/ciemny
+// na podstawie COLORFGBG (jasne tło -> ciemne logo), a NO_COLOR/TERM=dumb
+// wymuszają wersję bez kolorów.
+func Print(w io.Writer) {
+	enableVT()
+	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		io.WriteString(w, art+"\n")
+		return
+	}
+	bg := colorfgbBg()
+	if bg == "7" || bg == "15" {
+		io.WriteString(w, Dark()+"\n")
+		return
+	}
+	io.WriteString(w, Light()+"\n")
+}
+
+// colorfgbBg zwraca pole tła z COLORFGBG (format fg;bg), np. "0;7".
+func colorfgbBg() string {
+	v := os.Getenv("COLORFGBG")
+	if i := strings.LastIndexByte(v, ';'); i >= 0 {
+		return v[i+1:]
+	}
+	return ""
+}
+`
+
+func renderGoFile(artLines []string) string {
+	art := strings.Join(artLines, "\n")
+	lit := strconv.Quote(art)
+	return fmt.Sprintf(logoGoTemplate, lit)
+}
+
+func main() {
+	in := flag.String("in", "assets/logo.svg", "wejściowy plik SVG")
+	out := flag.String("out", "internal/logo/logo.go", "plik wyjściowy .go")
+	cols := flag.Int("cols", 100, "szerokość logo w znakach terminala")
+	preview := flag.Bool("preview", false, "wypisz podgląd sztuki (bez kolorów) na stdout")
+	flag.Parse()
+
+	p, err := parseSVG(*in)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "logo-gen: %v\n", err)
+		os.Exit(1)
+	}
+
+	lines := renderArt(p.shapes, p.vbW, p.vbH, *cols)
+	// przytnij puste wiersze na górze i dole
+	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	if *preview {
+		fmt.Println(strings.Join(lines, "\n"))
+		return
+	}
+
+	if err := os.MkdirAll(filepath.Dir(*out), 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "logo-gen: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.WriteFile(*out, []byte(renderGoFile(lines)), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "logo-gen: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("logo-gen: zapisano %s (%d x %d znaków)\n", *out, *cols, len(lines))
+}

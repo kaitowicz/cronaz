@@ -2,7 +2,7 @@
 
 Ten dokument opisuje, jak `cronaz` odtworzy funkcje `painda-wizard` na silniku **NSIS 3.11**, zamiast pakować do każdego instalatora całego Electrona.
 
-> **Uwaga o źródłach referencyjnych:** W `C:\Users\Prezes\Desktop\cronaz` nie było plików `painda-wizard`, więc analiza powstała na podstawie forka `kaitowicz/painda-wizard` (który ma `packages/wizard`, `packages/runtime/electron/installer` oraz `examples/hello` zamiast `examples/demo-app`). Źródła NSIS analizowano z lokalnego klonu `vendor/nsis`.
+> **Uwaga o źródłach referencyjnych:** W `C:\Users\Prezes\Desktop\cronaz` nie było plików `painda-wizard`, więc analiza powstała na podstawie forka `kaitowicz/painda-wizard` (który ma `packages/wizard`, `packages/runtime/electron/installer` oraz `examples/hello` zamiast `examples/demo-app`). Źródła NSIS analizowano z lokalnego klonu `third_party/nsis`.
 
 ---
 
@@ -34,7 +34,7 @@ W `painda-wizard` całość dzielą dwa pakiety:
 
 ---
 
-## 2. Jak NSIS działa od środka (na bazie `vendor/nsis`)
+## 2. Jak NSIS działa od środka (na bazie `third_party/nsis`)
 
 Kluczowe fakty z kodu źródłowego NSIS:
 
@@ -185,7 +185,7 @@ cronaz/
 │       └── payload/          # Przykładowe pliki do spakowania
 ├── tools/
 │   └── nsis/                 # Przenośny NSIS 3.11 (ignorowany przez git)
-├── vendor/
+├── third_party/
 │   └── nsis/                 # Klon źródeł kichik/nsis (ignorowany przez git)
 ├── go.mod
 └── README.md
@@ -195,7 +195,7 @@ cronaz/
 
 ## 6. Kolejne kroki (roadmap)
 
-1. **Zrobione:** klon źródeł NSIS (`vendor/nsis`), przenośny `makensis` 3.11 (`tools/nsis`), `assets/logo.svg`, ten dokument, builder CLI w Go ładujący i pakujący strony HTML z `installer/pages` (wymagane rozszerzenie `.html.cronaz`, zmienne szablonowe + `cronaz-bridge.js` + `manifest.json`), oraz komplet 6 stron `*.html.cronaz` w `examples/demo/installer/pages/`.
+1. **Zrobione:** klon źródeł NSIS (`third_party/nsis`), przenośny `makensis` 3.11 (`tools/nsis`), `assets/logo.svg`, ten dokument, builder CLI w Go ładujący i pakujący strony HTML z `installer/pages` (wymagane rozszerzenie `.html.cronaz`, zmienne szablonowe + `cronaz-bridge.js` + `manifest.json`), oraz komplet 6 stron `*.html.cronaz` w `examples/demo/installer/pages/`.
 2. **Etap 2 — plugin C++ `cronazui.dll` (WebView2, `x86-unicode`):** osadzenie WebView2 w oknie NSIS i podpięcie mostka `window.chrome.webview.postMessage` do realnych akcji NSIS (nawigacja, wybór folderu, start sekcji instalacji, postęp na żywo, uruchomienie aplikacji).
 3. **Etap 3 — pełna logika instalacyjna NSIS:** skróty na pulpicie/Menu Start, wpis w Panelu sterowania (`SetRegView 64`), sprawdzanie działającej aplikacji (`tasklist`/mutex), `Uninstall.exe`, podpis `signtool` (`!finalize` / `!uninstfinalize`), ikona `.ico`.
 4. **Etap 4 — ergonomia CLI i dystrybucja:** `cronaz init`, `cronaz check`, testy automatyczne (w tym test instalacji/deinstalacji w trybie `/S /D=...`), opcjonalne wsparcie `hooks` i `maintenance`/`update`.
