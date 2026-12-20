@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"text/template"
 	"time"
@@ -118,10 +117,11 @@ type manifestPage struct {
 	MustScroll bool   `json:"mustScroll,omitempty"`
 }
 
-type payloadEntry struct {
+type payloadItem struct {
 	AbsPath string
-	RelDir  string
-	RelFile string
+	IsDir   bool
+	OutDir  string
+	Name    string
 	Percent int
 	Index   int
 	Total   int
@@ -135,7 +135,7 @@ type templateData struct {
 	Tagline           string
 	ExecutionLevel    string
 	DefaultDir        string
-	PayloadFiles      []payloadEntry
+	PayloadItems      []payloadItem
 	UIDir             string
 	UIHostExe         string
 	Executable        string
@@ -242,13 +242,13 @@ Function .onInit
 FunctionEnd
 
 Function ExtractPayload
-{{range .PayloadFiles}}
-  {{if .RelDir}}SetOutPath "$INSTDIR\{{.RelDir}}"{{else}}SetOutPath "$INSTDIR"{{end}}
-  File "{{.AbsPath}}"
+{{range .PayloadItems}}
+  {{if .OutDir}}SetOutPath "$INSTDIR\{{.OutDir}}"{{else}}SetOutPath "$INSTDIR"{{end}}
+  {{if .IsDir}}File /r "{{.AbsPath}}\*.*"{{else}}File "{{.AbsPath}}"{{end}}
   ${If} $R9 == "1"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "extract"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "{{.Percent}}"
-    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Rozpakowywanie: {{.RelFile}} ({{.Index}}/{{.Total}})"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Rozpakowywanie: {{.Name}} ({{.Index}}/{{.Total}})"
     Sleep 90
   ${EndIf}
 {{end}}
@@ -653,7 +653,7 @@ func cmdBuild(args []string) error {
 	}
 
 	payloadDir := resolveRel(rootDir, cfg.Payload.From)
-	payloadFiles, payloadSizeKB, err := collectPayloadFiles(payloadDir)
+	payloadItems, payloadSizeKB, err := collectPayloadItems(payloadDir)
 	if err != nil {
 		return err
 	}
@@ -716,7 +716,7 @@ func cmdBuild(args []string) error {
 		Tagline:           escapeNSIS(cfg.App.Tagline),
 		ExecutionLevel:    execLevel,
 		DefaultDir:        defaultDirNSIS,
-		PayloadFiles:      payloadFiles,
+		PayloadItems:      payloadItems,
 		UIDir:             escapeNSIS(uiDir),
 		UIHostExe:         escapeNSIS(uiHostExe),
 		Executable:        escapeNSIS(cfg.Payload.Executable),
@@ -752,7 +752,7 @@ func cmdBuild(args []string) error {
 
 	fmt.Printf("cronaz: config=%s\n", absConfig)
 	fmt.Printf("cronaz: pages=%s (%d stron %s)\n", resolveRel(rootDir, cfg.Pages.Dir), pageCount, pageFileExt)
-	fmt.Printf("cronaz: payload=%s (%d plików)\n", payloadDir, len(payloadFiles))
+	fmt.Printf("cronaz: payload=%s (%d elementów)\n", payloadDir, len(payloadItems))
 	fmt.Printf("cronaz: ui-host=%s\n", uiHostExe)
 	fmt.Printf("cronaz: makensis=%s\n", makensisPath)
 	fmt.Printf("cronaz: budowanie %s...\n", outFile)
@@ -776,56 +776,86 @@ func cmdBuild(args []string) error {
 	return nil
 }
 
-func collectPayloadFiles(payloadDir string) ([]payloadEntry, int64, error) {
-	var rels []string
+// collectPayloadItems grupuje payload po elementach najwyższego poziomu
+// (plik -> File, katalog -> File /r) — kanoniczny mechanizm NSIS.
+// Zwraca też łączny rozmiar payloadu w KB (do EstimatedSize).
+func collectPayloadItems(payloadDir string) ([]payloadItem, int64, error) {
+	// Rozmiar i liczba plików na element top-level (do pominięcia pustych katalogów).
+	type agg struct {
+		size  int64
+		files int
+	}
+	aggs := map[string]*agg{}
+	var totalSize int64
 	err := filepath.WalkDir(payloadDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
-		}
-		if d.IsDir() {
-			return nil
 		}
 		rel, err := filepath.Rel(payloadDir, path)
 		if err != nil {
 			return err
 		}
-		rels = append(rels, rel)
+		top := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
+		if d.IsDir() {
+			return nil
+		}
+		a := aggs[top]
+		if a == nil {
+			a = &agg{}
+			aggs[top] = a
+		}
+		if info, err := d.Info(); err == nil {
+			a.size += info.Size()
+			a.files++
+			totalSize += info.Size()
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("nie można przeskanować payloadu %s: %w", payloadDir, err)
 	}
-	if len(rels) == 0 {
+
+	topEntries, err := os.ReadDir(payloadDir)
+	if err != nil {
+		return nil, 0, fmt.Errorf("nie można odczytać payloadu %s: %w", payloadDir, err)
+	}
+	if len(topEntries) == 0 {
 		return nil, 0, fmt.Errorf("folder payloadu jest pusty: %s", payloadDir)
 	}
-	sort.Strings(rels)
 
-	entries := make([]payloadEntry, 0, len(rels))
-	total := len(rels)
-	var totalSize int64
-	for i, rel := range rels {
-		abs := filepath.Join(payloadDir, rel)
-		if info, err := os.Stat(abs); err == nil {
-			totalSize += info.Size()
+	items := make([]payloadItem, 0, len(topEntries))
+	for _, e := range topEntries {
+		a := aggs[e.Name()]
+		if a == nil || a.files == 0 {
+			continue // pomiń puste katalogi
 		}
-		relDir := filepath.Dir(rel)
-		if relDir == "." {
-			relDir = ""
+		abs := filepath.Join(payloadDir, e.Name())
+		outDir := ""
+		if e.IsDir() {
+			outDir = e.Name()
 		}
+		items = append(items, payloadItem{
+			AbsPath: escapeNSIS(abs),
+			IsDir:   e.IsDir(),
+			OutDir:  escapeNSIS(outDir),
+			Name:    escapeNSIS(e.Name()),
+		})
+	}
+	if len(items) == 0 {
+		return nil, 0, fmt.Errorf("folder payloadu jest pusty: %s", payloadDir)
+	}
+
+	total := len(items)
+	for i := range items {
 		pct := ((i + 1) * 95) / total
 		if i+1 == total {
 			pct = 98
 		}
-		entries = append(entries, payloadEntry{
-			AbsPath: escapeNSIS(abs),
-			RelDir:  escapeNSIS(relDir),
-			RelFile: escapeNSIS(filepath.ToSlash(rel)),
-			Percent: pct,
-			Index:   i + 1,
-			Total:   total,
-		})
+		items[i].Percent = pct
+		items[i].Index = i + 1
+		items[i].Total = total
 	}
-	return entries, totalSize / 1024, nil
+	return items, totalSize / 1024, nil
 }
 
 func resolveOrBuildUIHost(override, tmpDir string) (string, error) {
