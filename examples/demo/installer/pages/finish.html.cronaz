@@ -86,8 +86,8 @@
     </section>
 
     <footer class="actions">
-      <button class="btn-ghost" type="button" data-cronaz-action="cancel">Zamknij</button>
-      <button class="btn-primary" type="button" data-cronaz-action="launch">Uruchom {{app.name}}</button>
+      <button class="btn-ghost" type="button" data-cronaz-action="close">Zakończ</button>
+      <button class="btn-primary" type="button" data-cronaz-action="launch">Uruchom aplikację</button>
     </footer>
   </main>
 </body>

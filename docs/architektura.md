@@ -89,8 +89,8 @@ Kluczowe fakty z kodu źródłowego NSIS:
      - `progress.html.cronaz` — pasek postępu i aktualna faza instalacji
      - `finish.html.cronaz` — podsumowanie, uruchomienie aplikacji i zamknięcie
    - **Walidacja:** `cronaz build` wymaga rozszerzenia `.html.cronaz`. Jeśli w `pages.dir` znajdzie plik `.html` lub `.htm` (np. `welcome.html`), build kończy się błędem z podpowiedzią zmiany nazwy na `welcome.html.cronaz`.
-   - **Etap bieżący (bez kompilatora C++):** `cronaz build` waliduje i renderuje cały folder `installer/pages` (na wyjściu w `ui/pages/` zapisuje już gotowe pliki `*.html` dla silnika przeglądarkowego), podstawia zmienne, dołącza mostek `cronaz-bridge.js` oraz `assets/logo.*` i **pakuje gotowy pakiet `ui/` do wnętrza `.exe`** (wypakowywany w `$PLUGINSDIR\cronaz-ui\`). Ponieważ bez kompilatora C++ nie można jeszcze skompilować natywnego pluginu `cronazui.dll`, sam instalator `.exe` używa na razie fallbacku `nsDialogs` (z flagą `--keep-ui` można wygenerować te same strony do `dist-installer/ui/` i przeklikać je w przeglądarce przez wbudowany preview shim).
-   - **Etap docelowy (natywne renderowanie HTML w `.exe`):** mały plugin C++ (`x86-unicode`, np. `cronazui.dll`) osadzający **Microsoft Edge WebView2** w oknie NSIS (runtime jest już obecny w Windows 10/11), wyświetlający spakowane `$PLUGINSDIR\cronaz-ui\pages\*.html`. Jeśli system nie ma WebView2, instalator płynnie spada do fallbacku `nsDialogs`.
+   - **Etap bieżący (działające WebView2 bez kompilatora C++):** `cronaz build` waliduje i renderuje cały folder `installer/pages` (na wyjściu w `ui/pages/` zapisuje już gotowe pliki `*.html` dla silnika przeglądarkowego), podstawia zmienne, dołącza mostek `cronaz-bridge.js` oraz `assets/logo.*`, kompiluje lekki host **WebView2 w czystym Go** (`cmd/cronaz-ui`, zero CGO) i pakuje `ui/` + `cronaz-ui.exe` do wnętrza `.exe`. Przy uruchomieniu bez `/S` NSIS w `.onInit` uruchamia `cronaz-ui.exe` w oknie WebView2, a komunikacja i **prawdziwy pasek postępu** działają przez pliki `state.ini` / `cmd.ini` / `progress.ini` (UTF-16LE). NSIS sam rozpakowuje payload (jedna funkcja `ExtractPayload`, deduplikowana dzięki LZMA solid). Fallback `nsDialogs` uruchamia się tylko wtedy, gdy na maszynie brakuje WebView2 Runtime.
+   - **Etap opcjonalny (plugin C++ `cronazui.dll`):** jeśli w przyszłości pojawi się kompilator C++ `x86-unicode`, host `cronaz-ui.exe` można zastąpić natywną DLL-ką osadzoną bezpośrednio w `exehead`, bez zmiany plików `*.html.cronaz` ani kontraktu `cronaz-bridge.js`.
    - W trybie `/S` plugin UI w ogóle nie startuje — działa czysty, bezokienkowy NSIS.
 
 ---
@@ -127,7 +127,8 @@ HTML może wywoływać akcje deklaratywnie przez atrybut `data-cronaz-action="..
 | `install` / `window.cronaz.install()` | Przejście do `progress.html` i start instalacji w NSIS |
 | `choose-dir` / `window.cronaz.chooseDir()` | Otwarcie dialogu wyboru folderu instalacji |
 | `cancel` / `window.cronaz.cancel()` | Anulowanie i zamknięcie instalatora |
-| `launch` / `window.cronaz.launch()` | Uruchomienie zainstalowanej aplikacji (na `finish.html`) |
+| `close` / `window.cronaz.close()` | Zakończenie i zamknięcie instalatora (np. `Zakończ` na `finish.html.cronaz`) |
+| `launch` / `window.cronaz.launch()` | Uruchomienie zainstalowanej aplikacji (sterowane przez `pages.finish.runApp`) |
 | `window.cronaz.setOption(key, value)` | Zapis opcji (np. `desktopShortcut`, `startMenuShortcut`, `installPath`) |
 | `window.cronaz.onProgress(cb)` | Subskrypcja postępu `{ percent, phase, message }` na `progress.html` |
 

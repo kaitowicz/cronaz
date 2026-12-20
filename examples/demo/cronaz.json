@@ -23,6 +23,9 @@
     },
     "privacy": {
       "file": "installer/assets/privacy.txt"
+    },
+    "finish": {
+      "runApp": true
     }
   },
   "payload": {

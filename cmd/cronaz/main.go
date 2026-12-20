@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"text/template"
 	"time"
@@ -43,10 +45,11 @@ type BrandingConfig struct {
 }
 
 type PagesConfig struct {
-	Dir     string            `json:"dir"`
-	Order   []string          `json:"order"`
-	License *LicensePageCfg   `json:"license"`
-	Privacy *PrivacyPageCfg   `json:"privacy"`
+	Dir     string          `json:"dir"`
+	Order   []string        `json:"order"`
+	License *LicensePageCfg `json:"license"`
+	Privacy *PrivacyPageCfg `json:"privacy"`
+	Finish  *FinishPageCfg  `json:"finish"`
 }
 
 type LicensePageCfg struct {
@@ -56,6 +59,10 @@ type LicensePageCfg struct {
 
 type PrivacyPageCfg struct {
 	File string `json:"file"`
+}
+
+type FinishPageCfg struct {
+	RunApp *bool `json:"runApp"`
 }
 
 type PayloadConfig struct {
@@ -79,6 +86,7 @@ type uiManifest struct {
 	App      AppConfig      `json:"app"`
 	Branding manifestBrand  `json:"branding"`
 	Install  manifestInst   `json:"install"`
+	Finish   manifestFinish `json:"finish"`
 	Pages    []manifestPage `json:"pages"`
 }
 
@@ -98,10 +106,23 @@ type manifestInst struct {
 	Executable        string `json:"executable"`
 }
 
+type manifestFinish struct {
+	RunApp bool `json:"runApp"`
+}
+
 type manifestPage struct {
 	ID         string `json:"id"`
 	File       string `json:"file"`
 	MustScroll bool   `json:"mustScroll,omitempty"`
+}
+
+type payloadEntry struct {
+	AbsPath string
+	RelDir  string
+	RelFile string
+	Percent int
+	Index   int
+	Total   int
 }
 
 type templateData struct {
@@ -112,12 +133,14 @@ type templateData struct {
 	Tagline        string
 	ExecutionLevel string
 	DefaultDir     string
-	PayloadDir     string
+	PayloadFiles   []payloadEntry
 	UIDir          string
+	UIHostExe      string
 	Executable     string
 	OutFile        string
 	TitleText      string
 	PageCount      int
+	ShowProgress   bool
 }
 
 const nsisTemplate = `Unicode true
@@ -140,6 +163,8 @@ Var LabelTitle
 Var LabelInfo
 Var LabelPath
 Var LabelUI
+Var Action
+Var ChosenDir
 
 Page custom CronazWelcomePage
 !insertmacro MUI_PAGE_INSTFILES
@@ -147,15 +172,73 @@ Page custom CronazWelcomePage
 !insertmacro MUI_LANGUAGE "Polish"
 
 Function .onInit
-  ${IfNot} ${Silent}
-    InitPluginsDir
-    SetOutPath "$PLUGINSDIR\cronaz-ui"
-    File /r "{{.UIDir}}\*.*"
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR\cronaz-ui"
+  File /r "{{.UIDir}}\*.*"
+
+  SetOutPath "$PLUGINSDIR"
+  File /oname=cronaz-ui.exe "{{.UIHostExe}}"
+
+  WriteINIStr "$PLUGINSDIR\state.ini" "cronaz" "defaultDir" "$INSTDIR"
+  Delete "$PLUGINSDIR\cmd.ini"
+
+  Exec '"$PLUGINSDIR\cronaz-ui.exe" -ui "$PLUGINSDIR\cronaz-ui" -ipc "$PLUGINSDIR"'
+
+  ; Pętla IPC z oknem WebView2 (cmd.ini -> akcje, progress.ini -> prawdziwy postęp)
+  ${Do}
+    Sleep 80
+    ${If} ${FileExists} "$PLUGINSDIR\cmd.ini"
+      ReadINIStr $Action "$PLUGINSDIR\cmd.ini" "cronaz" "action"
+
+      ${If} $Action == "fallback"
+        Delete "$PLUGINSDIR\cmd.ini"
+        Return
+      ${ElseIf} $Action == "install"
+        ReadINIStr $ChosenDir "$PLUGINSDIR\cmd.ini" "cronaz" "installPath"
+        ${If} $ChosenDir != ""
+          StrCpy $INSTDIR "$ChosenDir"
+        ${EndIf}
+        Delete "$PLUGINSDIR\cmd.ini"
+        StrCpy $R9 "1"
+        Call ExtractPayload
+      ${ElseIf} $Action == "cancel"
+        Delete "$PLUGINSDIR\cmd.ini"
+        SetErrorLevel 1602
+        Quit
+      ${ElseIf} $Action == "close"
+        Delete "$PLUGINSDIR\cmd.ini"
+        SetErrorLevel 0
+        Quit
+      ${EndIf}
+    ${EndIf}
+  ${Loop}
+FunctionEnd
+
+Function ExtractPayload
+{{range .PayloadFiles}}
+  {{if .RelDir}}SetOutPath "$INSTDIR\{{.RelDir}}"{{else}}SetOutPath "$INSTDIR"{{end}}
+  File "{{.AbsPath}}"
+  ${If} $R9 == "1"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "extract"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "{{.Percent}}"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Rozpakowywanie: {{.RelFile}} ({{.Index}}/{{.Total}})"
+    Sleep 90
+  ${EndIf}
+{{end}}
+  ${If} $R9 == "1"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "installPath" "$INSTDIR"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "exePath" "$INSTDIR\{{.Executable}}"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "100"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Instalacja zakończona!"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "done"
   ${EndIf}
 FunctionEnd
 
-; Fallback UI (nsDialogs) do czasu kompilacji natywnego pluginu cronazui.dll (WebView2).
-; Spakowane strony HTML znajdują się już w "$PLUGINSDIR\cronaz-ui\pages\*.html".
+; Fallback UI (nsDialogs) używany tylko jeśli na maszynie brakuje WebView2 Runtime.
 Function CronazWelcomePage
   !insertmacro MUI_HEADER_TEXT "{{.AppName}}" "Instalacja wersji {{.AppVersion}}"
 
@@ -176,29 +259,26 @@ Function CronazWelcomePage
   ${NSD_CreateLabel} 0 70u 100% 26u "Folder instalacji:$\r$\n$INSTDIR"
   Pop $LabelPath
 
-  ${NSD_CreateLabel} 0 102u 100% 28u "Tryb zgodności nsDialogs (spakowano {{.PageCount}} stron HTML do pakietu instalatora).$\r$\nKliknij Dalej, aby rozpakować pliki aplikacji."
+  ${NSD_CreateLabel} 0 102u 100% 28u "Brak WebView2 Runtime — uruchomiono tryb zgodności nsDialogs.$\r$\nKliknij Dalej, aby rozpakować pliki aplikacji."
   Pop $LabelUI
 
   nsDialogs::Show
 FunctionEnd
 
 Section "Instalacja" SecMain
-  SetOutPath "$INSTDIR"
-  File /r "{{.PayloadDir}}\*.*"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
-SectionEnd
-
-Section "Uninstall"
-  RMDir /r "$INSTDIR"
+  StrCpy $R9 "0"
+  Call ExtractPayload
 SectionEnd
 `
 
-const bridgeJS = `/* cronaz-bridge.js — mostek stron HTML <-> host NSIS (WebView2) lub tryb podglądu */
+const bridgeJS = `/* cronaz-bridge.js — mostek stron .html.cronaz <-> host WebView2 / NSIS lub tryb podglądu */
 (function () {
   var STORAGE_KEY = 'cronaz_preview_state_v1';
-  var manifest = window.__CRONAZ_MANIFEST__ || { app: {}, branding: {}, install: {}, pages: [] };
+  var manifest = window.__CRONAZ_MANIFEST__ || { app: {}, branding: {}, install: {}, finish: { runApp: true }, pages: [] };
   var pages = manifest.pages || [];
-  var isWebViewHost = !!(window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function');
+  var isGoHost = !!(window.__CRONAZ_NATIVE_HOST__ && typeof window.__cronazHostSend === 'function');
+  var isWebViewPlugin = !!(!isGoHost && window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function');
+  var isNative = isGoHost || isWebViewPlugin;
   var progressListeners = [];
 
   function loadState() {
@@ -238,9 +318,15 @@ const bridgeJS = `/* cronaz-bridge.js — mostek stron HTML <-> host NSIS (WebVi
   }
 
   function sendHost(type, payload) {
-    if (!isWebViewHost) return false;
-    window.chrome.webview.postMessage({ type: type, payload: payload || {}, state: state });
-    return true;
+    if (isGoHost) {
+      window.__cronazHostSend(JSON.stringify({ type: type, payload: payload || {}, state: state }));
+      return true;
+    }
+    if (isWebViewPlugin) {
+      window.chrome.webview.postMessage({ type: type, payload: payload || {}, state: state });
+      return true;
+    }
+    return false;
   }
 
   function emitProgress(ev) {
@@ -264,6 +350,31 @@ const bridgeJS = `/* cronaz-bridge.js — mostek stron HTML <-> host NSIS (WebVi
       }
     }
   }
+
+  function applyConfigVisibility() {
+    var runAppEnabled = !manifest.finish || manifest.finish.runApp !== false;
+    var launchButtons = document.querySelectorAll('[data-cronaz-action="launch"]');
+    for (var i = 0; i < launchButtons.length; i++) {
+      launchButtons[i].style.display = runAppEnabled ? '' : 'none';
+    }
+  }
+
+  function handleIncomingHostMessage(msg) {
+    msg = msg || {};
+    if (msg.type === 'progress') emitProgress(msg.payload || {});
+    if (msg.type === 'dirSelected' && msg.payload && msg.payload.path) {
+      state.installPath = msg.payload.path;
+      saveState(state);
+      syncBoundInputs();
+    }
+    if (msg.type === 'state' && msg.payload) {
+      state = Object.assign({}, state, msg.payload);
+      saveState(state);
+      syncBoundInputs();
+    }
+  }
+
+  window.__cronazReceiveHostMessage = handleIncomingHostMessage;
 
   function setOption(key, value) {
     state[key] = value;
@@ -289,6 +400,11 @@ const bridgeJS = `/* cronaz-bridge.js — mostek stron HTML <-> host NSIS (WebVi
 
   function cancel() {
     if (sendHost('cancel')) return;
+    alert('Tryb podglądu: instalator zostałby zamknięty.');
+  }
+
+  function close() {
+    if (sendHost('close')) return;
     alert('Tryb podglądu: instalator zostałby zamknięty.');
   }
 
@@ -321,60 +437,62 @@ const bridgeJS = `/* cronaz-bridge.js — mostek stron HTML <-> host NSIS (WebVi
 
   function startPreviewProgress() {
     var steps = [
-      { percent: 15, phase: 'extract', message: 'Rozpakowywanie plików aplikacji...' },
-      { percent: 55, phase: 'extract', message: 'Kopiowanie zasobów do folderu docelowego...' },
-      { percent: 75, phase: 'shortcuts', message: 'Tworzenie skrótów...' },
-      { percent: 90, phase: 'registry', message: 'Rejestracja w Panelu sterowania...' },
+      { percent: 20, phase: 'extract', message: 'Rozpakowywanie plików aplikacji...' },
+      { percent: 60, phase: 'extract', message: 'Kopiowanie zasobów do folderu docelowego...' },
       { percent: 100, phase: 'done', message: 'Instalacja zakończona!' }
     ];
     var i = 0;
     function tick() {
       if (i >= steps.length) {
-        setTimeout(function () { navigateTo(currentPageIndex() + 1); }, 650);
+        setTimeout(function () { navigateTo(currentPageIndex() + 1); }, 500);
         return;
       }
       emitProgress(steps[i]);
       i++;
-      setTimeout(tick, 450);
+      setTimeout(tick, 400);
     }
     tick();
   }
 
-  if (isWebViewHost && typeof window.chrome.webview.addEventListener === 'function') {
+  if (isWebViewPlugin && typeof window.chrome.webview.addEventListener === 'function') {
     window.chrome.webview.addEventListener('message', function (ev) {
-      var msg = ev.data || {};
-      if (msg.type === 'progress') emitProgress(msg.payload || {});
-      if (msg.type === 'dirSelected' && msg.payload && msg.payload.path) {
-        setOption('installPath', msg.payload.path);
-      }
-      if (msg.type === 'state' && msg.payload) {
-        state = Object.assign({}, state, msg.payload);
-        saveState(state);
-        syncBoundInputs();
-      }
+      handleIncomingHostMessage(ev.data || {});
     });
   }
 
   window.cronaz = {
-    mode: isWebViewHost ? 'webview2' : 'preview',
+    mode: isGoHost ? 'webview2-go' : (isWebViewPlugin ? 'webview2-plugin' : 'preview'),
     config: manifest,
     state: state,
     next: next,
     back: back,
     skip: skip,
     cancel: cancel,
+    close: close,
     install: install,
     launch: launch,
     chooseDir: chooseDir,
     setOption: setOption,
     onProgress: function (cb) {
       if (typeof cb === 'function') progressListeners.push(cb);
-    },
-    _startPreviewProgress: startPreviewProgress
+    }
   };
 
   document.addEventListener('DOMContentLoaded', function () {
     syncBoundInputs();
+    applyConfigVisibility();
+    sendHost('ready');
+
+    document.addEventListener('input', function (ev) {
+      var el = ev.target;
+      if (!el || !el.getAttribute) return;
+      if (el.tagName !== 'INPUT' || el.type === 'checkbox') return;
+      var key = el.getAttribute('data-cronaz-bind');
+      if (!key) return;
+      state[key] = el.value;
+      saveState(state);
+      sendHost('setOption', { key: key, value: el.value });
+    });
 
     document.addEventListener('change', function (ev) {
       var el = ev.target;
@@ -397,6 +515,7 @@ const bridgeJS = `/* cronaz-bridge.js — mostek stron HTML <-> host NSIS (WebVi
           else if (action === 'install') install();
           else if (action === 'choose-dir') chooseDir();
           else if (action === 'cancel') cancel();
+          else if (action === 'close') close();
           else if (action === 'launch') launch();
           return;
         }
@@ -405,7 +524,7 @@ const bridgeJS = `/* cronaz-bridge.js — mostek stron HTML <-> host NSIS (WebVi
     });
 
     var current = pages[currentPageIndex()];
-    if (!isWebViewHost && current && current.id === 'progress') {
+    if (!isNative && current && current.id === 'progress') {
       startPreviewProgress();
     }
   });
@@ -439,13 +558,14 @@ func main() {
 
 func usage() {
 	fmt.Println("Użycie:")
-	fmt.Println("  cronaz build -c <sciezka/do/cronaz.json> [--makensis <sciezka>] [--keep-nsi] [--keep-ui]")
+	fmt.Println("  cronaz build -c <sciezka/do/cronaz.json> [--makensis <sciezka>] [--ui-host <sciezka>] [--keep-nsi] [--keep-ui]")
 }
 
 func cmdBuild(args []string) error {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	configPath := fs.String("c", "cronaz.json", "ścieżka do pliku konfiguracyjnego JSON")
 	makensisOverride := fs.String("makensis", "", "opcjonalna ścieżka do makensis.exe")
+	uiHostOverride := fs.String("ui-host", "", "opcjonalna ścieżka do gotowego cronaz-ui.exe")
 	keepNSI := fs.Bool("keep-nsi", false, "zachowaj wygenerowany plik .nsi w katalogu wyjściowym")
 	keepUI := fs.Bool("keep-ui", false, "zachowaj wyrenderowany folder ui/ w katalogu wyjściowym (podgląd HTML)")
 	if err := fs.Parse(args); err != nil {
@@ -470,32 +590,36 @@ func cmdBuild(args []string) error {
 	}
 
 	payloadDir := resolveRel(rootDir, cfg.Payload.From)
+	payloadFiles, err := collectPayloadFiles(payloadDir)
+	if err != nil {
+		return err
+	}
+
 	outDir := resolveRel(rootDir, cfg.Output.Dir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return fmt.Errorf("nie można utworzyć katalogu wyjściowego: %w", err)
 	}
 
-	var uiDir string
-	var tmpDir string
-	cleanupTmp := func() {
-		if tmpDir != "" {
-			_ = os.RemoveAll(tmpDir)
-		}
+	tmpDir, err := os.MkdirTemp("", "cronaz-*")
+	if err != nil {
+		return err
 	}
-	defer cleanupTmp()
+	defer os.RemoveAll(tmpDir)
 
+	var uiDir string
 	if *keepUI {
 		uiDir = filepath.Join(outDir, "ui")
 		_ = os.RemoveAll(uiDir)
 	} else {
-		tmpDir, err = os.MkdirTemp("", "cronaz-*")
-		if err != nil {
-			return err
-		}
 		uiDir = filepath.Join(tmpDir, "ui")
 	}
 
 	pageCount, err := stageUIPages(cfg, rootDir, uiDir)
+	if err != nil {
+		return err
+	}
+
+	uiHostExe, err := resolveOrBuildUIHost(*uiHostOverride, tmpDir)
 	if err != nil {
 		return err
 	}
@@ -520,8 +644,9 @@ func cmdBuild(args []string) error {
 		Tagline:        escapeNSIS(cfg.App.Tagline),
 		ExecutionLevel: execLevel,
 		DefaultDir:     defaultDirNSIS,
-		PayloadDir:     escapeNSIS(payloadDir),
+		PayloadFiles:   payloadFiles,
 		UIDir:          escapeNSIS(uiDir),
+		UIHostExe:      escapeNSIS(uiHostExe),
 		Executable:     escapeNSIS(cfg.Payload.Executable),
 		OutFile:        escapeNSIS(outFile),
 		TitleText:      escapeNSIS(fmt.Sprintf("Witaj w instalatorze %s", cfg.App.Name)),
@@ -543,12 +668,6 @@ func cmdBuild(args []string) error {
 	if *keepNSI {
 		nsiPath = filepath.Join(outDir, "installer.nsi")
 	} else {
-		if tmpDir == "" {
-			tmpDir, err = os.MkdirTemp("", "cronaz-*")
-			if err != nil {
-				return err
-			}
-		}
 		nsiPath = filepath.Join(tmpDir, "installer.nsi")
 	}
 
@@ -557,7 +676,9 @@ func cmdBuild(args []string) error {
 	}
 
 	fmt.Printf("cronaz: config=%s\n", absConfig)
-	fmt.Printf("cronaz: pages=%s (%d stron)\n", resolveRel(rootDir, cfg.Pages.Dir), pageCount)
+	fmt.Printf("cronaz: pages=%s (%d stron %s)\n", resolveRel(rootDir, cfg.Pages.Dir), pageCount, pageFileExt)
+	fmt.Printf("cronaz: payload=%s (%d plików)\n", payloadDir, len(payloadFiles))
+	fmt.Printf("cronaz: ui-host=%s\n", uiHostExe)
 	fmt.Printf("cronaz: makensis=%s\n", makensisPath)
 	fmt.Printf("cronaz: budowanie %s...\n", outFile)
 
@@ -578,6 +699,117 @@ func cmdBuild(args []string) error {
 		fmt.Printf("cronaz: podgląd stron HTML zapisany w %s\n", filepath.Join(uiDir, "pages", cfg.Pages.Order[0]+".html"))
 	}
 	return nil
+}
+
+func collectPayloadFiles(payloadDir string) ([]payloadEntry, error) {
+	var rels []string
+	err := filepath.WalkDir(payloadDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(payloadDir, path)
+		if err != nil {
+			return err
+		}
+		rels = append(rels, rel)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("nie można przeskanować payloadu %s: %w", payloadDir, err)
+	}
+	if len(rels) == 0 {
+		return nil, fmt.Errorf("folder payloadu jest pusty: %s", payloadDir)
+	}
+	sort.Strings(rels)
+
+	entries := make([]payloadEntry, 0, len(rels))
+	total := len(rels)
+	for i, rel := range rels {
+		abs := filepath.Join(payloadDir, rel)
+		relDir := filepath.Dir(rel)
+		if relDir == "." {
+			relDir = ""
+		}
+		pct := ((i + 1) * 95) / total
+		if i+1 == total {
+			pct = 98
+		}
+		entries = append(entries, payloadEntry{
+			AbsPath: escapeNSIS(abs),
+			RelDir:  escapeNSIS(relDir),
+			RelFile: escapeNSIS(filepath.ToSlash(rel)),
+			Percent: pct,
+			Index:   i + 1,
+			Total:   total,
+		})
+	}
+	return entries, nil
+}
+
+func resolveOrBuildUIHost(override, tmpDir string) (string, error) {
+	if override != "" {
+		if _, err := os.Stat(override); err != nil {
+			return "", fmt.Errorf("podany --ui-host nie istnieje: %s", override)
+		}
+		return filepath.Abs(override)
+	}
+
+	// Build fresh from cmd/cronaz-ui when available so UI host changes are always picked up.
+	repoRoot := findRepoRoot()
+	if repoRoot != "" {
+		if _, err := os.Stat(filepath.Join(repoRoot, "cmd", "cronaz-ui", "main.go")); err == nil {
+			out := filepath.Join(tmpDir, "cronaz-ui.exe")
+			fmt.Println("cronaz: kompilacja hosta WebView2 (cronaz-ui.exe)...")
+			cmd := exec.Command("go", "build", "-mod=readonly", "-ldflags=-H=windowsgui -s -w", "-o", out, "./cmd/cronaz-ui")
+			cmd.Dir = repoRoot
+			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=windows")
+			cmd.Stdout = os.Stdout
+			cmd.Stderr = os.Stderr
+			if err := cmd.Run(); err != nil {
+				return "", fmt.Errorf("nie udało się skompilować cronaz-ui.exe: %w", err)
+			}
+			return out, nil
+		}
+	}
+
+	candidates := []string{
+		filepath.Join("build", "cronaz-ui.exe"),
+	}
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "cronaz-ui.exe"),
+			filepath.Join(exeDir, "..", "build", "cronaz-ui.exe"),
+		)
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return filepath.Abs(c)
+		}
+	}
+
+	return "", errors.New("nie znaleziono źródeł cmd/cronaz-ui ani gotowego cronaz-ui.exe")
+}
+
+func findRepoRoot() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for i := 0; i < 6; i++ {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
 }
 
 func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
@@ -626,6 +858,11 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 		privacyText = string(b)
 	}
 
+	runApp := true
+	if cfg.Pages.Finish != nil && cfg.Pages.Finish.RunApp != nil {
+		runApp = *cfg.Pages.Finish.RunApp
+	}
+
 	desktopShortcut := true
 	if cfg.Install.DesktopShortcut != nil {
 		desktopShortcut = *cfg.Install.DesktopShortcut
@@ -652,6 +889,9 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 			DesktopShortcut:   desktopShortcut,
 			StartMenuShortcut: startMenuShortcut,
 			Executable:        cfg.Payload.Executable,
+		},
+		Finish: manifestFinish{
+			RunApp: runApp,
 		},
 	}
 
@@ -706,6 +946,7 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 			"license.text":             html.EscapeString(licenseText),
 			"license.mustScroll":       fmt.Sprintf("%t", mustScroll),
 			"privacy.text":             html.EscapeString(privacyText),
+			"finish.runApp":            fmt.Sprintf("%t", runApp),
 			"page.id":                  html.EscapeString(id),
 			"page.index":               fmt.Sprintf("%d", idx+1),
 			"page.total":               fmt.Sprintf("%d", total),
@@ -752,13 +993,13 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("nie można odczytać configu %s: %w", path, err)
 	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 
 	var cfg Config
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return Config{}, fmt.Errorf("błąd składni JSON w %s: %w", path, err)
 	}
 
-	// Defaults
 	if cfg.App.Publisher == "" {
 		cfg.App.Publisher = "Unknown Publisher"
 	}
@@ -800,7 +1041,6 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 		cfg.Output.Filename = "${name}-Setup-${version}.exe"
 	}
 
-	// Validation
 	var errs []string
 	if strings.TrimSpace(cfg.App.ID) == "" {
 		errs = append(errs, "app.id jest wymagane")

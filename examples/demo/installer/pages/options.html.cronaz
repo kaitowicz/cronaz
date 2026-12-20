@@ -86,7 +86,7 @@
       <span class="label">Folder instalacji (tryb: {{install.mode}})</span>
       <div class="path-row">
         <input type="text" value="{{install.defaultDir}}" data-cronaz-bind="installPath" />
-        <button class="btn-ghost" type="button" data-cronaz-action="choose-dir">Wybierz folder</button>
+        <button class="btn-ghost" type="button" data-cronaz-action="choose-dir">Przeglądaj</button>
       </div>
 
       <div class="checks">
