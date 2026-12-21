@@ -8,10 +8,6 @@
     "tagline": "Przyk\u0142adowa aplikacja zainstalowana przez cronaz na NSIS."
   },
   "branding": {
-    "primaryColor": "#4f46e5",
-    "accentColor": "#a855f7",
-    "backgroundColor": "#0b0d14",
-    "textColor": "#f3f4f6",
     "logo": "../../assets/logo.svg",
     "icon": "assets/icon.ico"
   },
@@ -46,7 +42,7 @@
     "desktopShortcut": true,
     "startMenuShortcut": true
   },
-  "output": {
+  "build_dist": {
     "dir": "./dist-icon",
     "filename": "icon-test.exe"
   }

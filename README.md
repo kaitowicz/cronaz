@@ -7,7 +7,7 @@ Docelowo robi to samo co [Paindabear/painda-wizard](https://github.com/Paindabea
 ## Co chcemy
 
 - kreator: powitanie, licencja, prywatność, opcje, postęp, koniec
-- branding: kolory, logo, teksty
+- branding: logo, ikona instalatora (wygląd stron HTTP/HTML — po stronie autora)
 - instalacja do wybranego folderu, skróty w menu Start i na pulpicie
 - wpis w Panelu sterowania i deinstalator
 - sprawdzanie, czy aplikacja już działa

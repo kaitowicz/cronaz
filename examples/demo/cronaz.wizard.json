@@ -1,0 +1,7 @@
+{
+  "app": { "id": "io.cronaz.demo", "name": "Cronaz Demo", "version": "0.1.0", "publisher": "kait" },
+  "ui": { "mode": "wizard" },
+  "payload": { "from": "./payload", "executable": "hello.cmd" },
+  "install": { "defaultDir": "${LOCALAPPDATA}\\Programs\\${appId}", "mode": "per-user" },
+  "build_dist": { "dir": "./dist-wizard", "filename": "wizard-Setup.exe" }
+}

@@ -3,5 +3,5 @@
   "ui": { "mode": "quick" },
   "payload": { "from": "./payload", "executable": "hello.cmd" },
   "install": { "defaultDir": "${LOCALAPPDATA}\\Programs\\${appId}", "mode": "per-user" },
-  "output": { "dir": "./dist-quick", "filename": "quick-Setup.exe" }
+  "build_dist": { "dir": "./dist-quick", "filename": "quick-Setup.exe" }
 }

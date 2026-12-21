@@ -99,21 +99,19 @@ Kluczowe fakty z kodu źródłowego NSIS:
 
 ### Zmienne podstawiane przez `cronaz build`
 
-Wszystkie wartości (poza samymi kolorami w CSS) są bezpiecznie escapowane pod HTML:
+Wszystkie wartości są bezpiecznie escapowane pod HTML:
 
 | Zmienna | Źródło w configu |
 |---|---|
 | `{{app.id}}`, `{{app.name}}`, `{{app.version}}` | `app.*` |
 | `{{app.publisher}}`, `{{app.publisherUrl}}`, `{{app.tagline}}` | `app.*` |
-| `{{branding.primaryColor}}`, `{{branding.accentColor}}` | `branding.*` |
-| `{{branding.backgroundColor}}`, `{{branding.textColor}}` | `branding.*` |
 | `{{branding.logo}}` | Względna ścieżka do skopiowanego logo (np. `../assets/logo.svg`) |
 | `{{install.defaultDir}}`, `{{install.mode}}` | `install.*` |
 | `{{license.text}}`, `{{license.mustScroll}}` | `pages.license.*` |
 | `{{privacy.text}}` | `pages.privacy.*` |
 | `{{page.id}}`, `{{page.index}}`, `{{page.total}}` | Pozycja bieżącej strony w `pages.order` |
 
-Dodatkowo `cronaz build` wstrzykuje do `<head>` zmienne CSS (`--cronaz-primary`, `--cronaz-accent`, `--cronaz-bg`, `--cronaz-text`) oraz skrypt `../cronaz-bridge.js`.
+Wygląd stron jest w pełni odpowiedzialnością autora — `cronaz build` **nie wstrzykuje żadnych styli ani kolorów** z configu. Strona `.html.cronaz` to kompletny dokument HTML/CSS; można w niej definiować własne zmienne `:root` (np. paleta `--cronaz-*` jak w `examples/demo`). `cronaz build` dokleja tylko `<script src="../cronaz-bridge.js" defer>` do `<head>` (jeśli strona go nie załadowała sama).
 
 ### Akcje instalatora (`data-cronaz-action` i `window.cronaz`)
 

@@ -31,11 +31,7 @@ type Manifest struct {
 		Tagline      string `json:"tagline"`
 	} `json:"app"`
 	Branding struct {
-		PrimaryColor    string `json:"primaryColor"`
-		AccentColor     string `json:"accentColor"`
-		BackgroundColor string `json:"backgroundColor"`
-		TextColor       string `json:"textColor"`
-		Logo            string `json:"logo"`
+		Logo string `json:"logo"`
 	} `json:"branding"`
 	Install struct {
 		DefaultDir        string `json:"defaultDir"`
@@ -79,12 +75,15 @@ type AppHost struct {
 	finished     bool
 	exePath      string
 	stopPoll     chan struct{}
+	stopBeat     chan struct{}
+	beat         int
 	closed       bool
 }
 
 func main() {
 	uiDir := flag.String("ui", "", "katalog z wyrenderowanym UI (manifest.json, pages/, assets/)")
 	ipcDir := flag.String("ipc", "", "katalog IPC do komunikacji z NSIS (state.ini, cmd.ini, progress.ini)")
+	dirFlag := flag.String("dir", "", "domyślny katalog instalacji ($INSTDIR przekazywany przez instalator)")
 	flag.Parse()
 
 	if *uiDir == "" || *ipcDir == "" {
@@ -114,7 +113,9 @@ func main() {
 
 	stateINI := readINI(filepath.Join(absIPC, "state.ini"))
 	defaultDir := manifest.Install.DefaultDir
-	if v := strings.TrimSpace(stateINI["defaultDir"]); v != "" {
+	if *dirFlag != "" {
+		defaultDir = *dirFlag
+	} else if v := strings.TrimSpace(stateINI["defaultDir"]); v != "" {
 		defaultDir = v
 	}
 
@@ -155,7 +156,12 @@ func main() {
 			StartMenuShortcut: manifest.Install.StartMenuShortcut,
 		},
 		stopPoll: make(chan struct{}),
+		stopBeat: make(chan struct{}),
 	}
+
+	// Watchdog heartbeat: NSIS polls heartbeat.ini and falls back to its
+	// nsDialogs UI if this process dies or never starts writing.
+	go host.writeHeartbeat()
 
 	// Inject real host flag & state before every page loads.
 	w.Init(`window.__CRONAZ_NATIVE_HOST__ = true;`)
@@ -420,6 +426,21 @@ func (h *AppHost) launchInstalledApp() {
 	_ = cmd.Start()
 }
 
+func (h *AppHost) writeHeartbeat() {
+	path := filepath.Join(h.ipcDir, "heartbeat.ini")
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.stopBeat:
+			return
+		case <-ticker.C:
+			h.beat++
+			_ = writeINI(path, map[string]string{"beat": strconv.Itoa(h.beat)})
+		}
+	}
+}
+
 func (h *AppHost) pushState() {
 	h.mu.Lock()
 	st := h.state
@@ -448,6 +469,7 @@ func (h *AppHost) shutdown() {
 	h.closed = true
 	h.mu.Unlock()
 	close(h.stopPoll)
+	close(h.stopBeat)
 
 	if !alreadyClosed {
 		action := "cancel"

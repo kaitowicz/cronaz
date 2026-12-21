@@ -21,13 +21,13 @@ import (
 )
 
 type Config struct {
-	App      AppConfig      `json:"app"`
-	Branding BrandingConfig `json:"branding"`
-	Pages    PagesConfig    `json:"pages"`
-	Payload  PayloadConfig  `json:"payload"`
-	Install  InstallConfig  `json:"install"`
-	UI       UIConfig       `json:"ui"`
-	Output   OutputConfig   `json:"output"`
+	App       AppConfig      `json:"app"`
+	Branding  BrandingConfig `json:"branding"`
+	Pages     PagesConfig    `json:"pages"`
+	Payload   PayloadConfig  `json:"payload"`
+	Install   InstallConfig  `json:"install"`
+	UI        UIConfig       `json:"ui"`
+	BuildDist OutputConfig   `json:"build_dist"`
 }
 
 type AppConfig struct {
@@ -40,12 +40,8 @@ type AppConfig struct {
 }
 
 type BrandingConfig struct {
-	PrimaryColor    string `json:"primaryColor"`
-	AccentColor     string `json:"accentColor"`
-	BackgroundColor string `json:"backgroundColor"`
-	TextColor       string `json:"textColor"`
-	Logo            string `json:"logo"`
-	Icon            string `json:"icon"`
+	Logo string `json:"logo"`
+	Icon string `json:"icon"`
 }
 
 type PagesConfig struct {
@@ -102,11 +98,7 @@ type uiManifest struct {
 }
 
 type manifestBrand struct {
-	PrimaryColor    string `json:"primaryColor"`
-	AccentColor     string `json:"accentColor"`
-	BackgroundColor string `json:"backgroundColor"`
-	TextColor       string `json:"textColor"`
-	Logo            string `json:"logo,omitempty"`
+	Logo string `json:"logo,omitempty"`
 }
 
 type manifestInst struct {
@@ -128,13 +120,15 @@ type manifestPage struct {
 }
 
 type payloadItem struct {
-	AbsPath string
-	IsDir   bool
-	OutDir  string
-	Name    string
-	Percent int
-	Index   int
-	Total   int
+	AbsPath   string
+	IsDir     bool
+	OutDir    string
+	Name      string
+	Percent   int
+	Index     int
+	Total     int
+	SizeBytes int64
+	SleepMs   int
 }
 
 type templateData struct {
@@ -183,17 +177,27 @@ RequestExecutionLevel {{.ExecutionLevel}}
 {{end}}
 {{if eq .ExecutionLevel "admin"}}!define UNINSTALL_ROOT HKLM{{else}}!define UNINSTALL_ROOT HKCU{{end}}
 
-Var Dialog
+{{if ne .UIMode "quick"}}Var Dialog
 Var LabelTitle
 Var LabelInfo
 Var LabelPath
 Var LabelUI
-Var Action
-Var ChosenDir
-Var OptDesktop
+Var OptDirEdit
+Var OptDirBrowse
+Var OptDesktopCheck
+Var OptStartMenuCheck
+{{end}}Var OptDesktop
 Var OptStartMenu
+{{if eq .UIMode "full"}}Var Action
+Var ChosenDir
+Var Beat
+Var LastBeat
+Var Stale
+Var Installed
+{{end}}
 
-{{if ne .UIMode "quick"}}Page custom CronazWelcomePage{{end}}
+{{if ne .UIMode "quick"}}Page custom CronazWelcomePage
+Page custom CronazOptionsPage CronazOptionsPageLeave{{end}}
 !insertmacro MUI_PAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
@@ -201,7 +205,10 @@ Var OptStartMenu
 Function .onInit
   StrCpy $OptDesktop "{{.DesktopShortcut}}"
   StrCpy $OptStartMenu "{{.StartMenuShortcut}}"
-{{if eq .ExecutionLevel "admin"}}  SetShellVarContext all
+{{if eq .UIMode "full"}}  StrCpy $Stale "0"
+  StrCpy $LastBeat ""
+  StrCpy $Installed "0"
+{{end}}{{if eq .ExecutionLevel "admin"}}  SetShellVarContext all
 {{end}}
   ${If} ${Silent}
     Return
@@ -216,12 +223,41 @@ Function .onInit
 
   WriteINIStr "$PLUGINSDIR\state.ini" "cronaz" "defaultDir" "$INSTDIR"
   Delete "$PLUGINSDIR\cmd.ini"
+  Delete "$PLUGINSDIR\heartbeat.ini"
 
-  Exec '"$PLUGINSDIR\cronaz-ui.exe" -ui "$PLUGINSDIR\cronaz-ui" -ipc "$PLUGINSDIR"'
+  Exec '"$PLUGINSDIR\cronaz-ui.exe" -ui "$PLUGINSDIR\cronaz-ui" -ipc "$PLUGINSDIR" -dir "$INSTDIR"'
 
-  ; IPC loop with the WebView2 window (cmd.ini -> actions, progress.ini -> real progress)
+  ; IPC loop with the WebView2 window (cmd.ini -> actions, progress.ini -> real progress).
+  ; heartbeat.ini (rewritten every second by cronaz-ui) is the watchdog: if the UI
+  ; process dies or never starts, we fall back to nsDialogs instead of hanging.
   ${Do}
     Sleep 80
+    StrCpy $Beat ""
+    ReadINIStr $Beat "$PLUGINSDIR\heartbeat.ini" "cronaz" "beat"
+    ${If} $Beat == ""
+      IntOp $Stale $Stale + 1
+      ${If} $Stale > 1000
+        ${If} $Installed == "1"
+          SetErrorLevel 0
+          Quit
+        ${Else}
+          Return
+        ${EndIf}
+      ${EndIf}
+    ${ElseIf} $Beat == $LastBeat
+      IntOp $Stale $Stale + 1
+      ${If} $Stale > 150
+        ${If} $Installed == "1"
+          SetErrorLevel 0
+          Quit
+        ${Else}
+          Return
+        ${EndIf}
+      ${EndIf}
+    ${Else}
+      StrCpy $Stale "0"
+      StrCpy $LastBeat $Beat
+    ${EndIf}
     ${If} ${FileExists} "$PLUGINSDIR\cmd.ini"
       ReadINIStr $Action "$PLUGINSDIR\cmd.ini" "cronaz" "action"
 
@@ -248,9 +284,14 @@ Function .onInit
         Call KillRunningApp
         StrCpy $R9 "1"
         Call ExtractPayload
+        StrCpy $Installed "1"
       ${ElseIf} $Action == "cancel"
         Delete "$PLUGINSDIR\cmd.ini"
-        SetErrorLevel 1602
+        ${If} $Installed == "1"
+          SetErrorLevel 0
+        ${Else}
+          SetErrorLevel 1602
+        ${EndIf}
         Quit
       ${ElseIf} $Action == "close"
         Delete "$PLUGINSDIR\cmd.ini"
@@ -273,6 +314,15 @@ Function KillRunningApp
   ${EndIf}
 {{end}}FunctionEnd
 
+; Uninstaller-side variant: functions called from the uninstall section must
+; be named un.* — same taskkill logic so locked files don't survive RMDir.
+Function un.KillRunningApp
+{{if .ExeImageName}}  ${If} ${FileExists} "$INSTDIR\{{.ExeRelPath}}"
+    nsExec::ExecToLog 'taskkill /F /IM "{{.ExeImageName}}"'
+    Sleep 400
+  ${EndIf}
+{{end}}FunctionEnd
+
 Function ExtractPayload
 {{range .PayloadItems}}
   {{if .OutDir}}SetOutPath "$INSTDIR\{{.OutDir}}"{{else}}SetOutPath "$INSTDIR"{{end}}
@@ -281,7 +331,7 @@ Function ExtractPayload
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "extract"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "{{.Percent}}"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Extracting: {{.Name}} ({{.Index}}/{{.Total}})"
-    Sleep 90
+    Sleep {{.SleepMs}}
   ${EndIf}
 {{end}}
 
@@ -347,7 +397,7 @@ Function ExtractPayload
   ${EndIf}
 FunctionEnd
 
-; Fallback UI (nsDialogs) used only when WebView2 Runtime is missing on the machine.
+{{if ne .UIMode "quick"}}; Fallback UI (nsDialogs) used only when WebView2 Runtime is missing on the machine.
 Function CronazWelcomePage
   !insertmacro MUI_HEADER_TEXT "{{.AppName}}" "Installing version {{.AppVersion}}"
 
@@ -374,6 +424,71 @@ Function CronazWelcomePage
   nsDialogs::Show
 FunctionEnd
 
+; Options page (nsDialogs) — shown in "wizard" mode and as the fallback UI
+; when WebView2 is missing. Skipped entirely in "quick" mode.
+Function CronazOptionsPage
+  !insertmacro MUI_HEADER_TEXT "{{.AppName}}" "Installation options"
+
+  nsDialogs::Create 1018
+  Pop $Dialog
+  ${If} $Dialog == error
+    Abort
+  ${EndIf}
+
+  ${NSD_CreateLabel} 0 10u 100% 24u "Installation folder:"
+  Pop $LabelPath
+
+  ${NSD_CreateText} 0 36u 214u 24u ""
+  Pop $OptDirEdit
+  SendMessage $OptDirEdit ${WM_SETTEXT} 0 STR:$INSTDIR
+
+  ${NSD_CreateButton} 220u 36u 52u 24u "Browse..."
+  Pop $OptDirBrowse
+  ${NSD_OnClick} $OptDirBrowse CronazBrowseDir
+
+  ${NSD_CreateCheckbox} 0 78u 100% 20u "Create a &desktop shortcut"
+  Pop $OptDesktopCheck
+  ${If} $OptDesktop == "1"
+    SendMessage $OptDesktopCheck ${BM_SETCHECK} ${BST_CHECKED} 0
+  ${EndIf}
+
+  ${NSD_CreateCheckbox} 0 102u 100% 20u "Create a &Start Menu shortcut"
+  Pop $OptStartMenuCheck
+  ${If} $OptStartMenu == "1"
+    SendMessage $OptStartMenuCheck ${BM_SETCHECK} ${BST_CHECKED} 0
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+
+Function CronazOptionsPageLeave
+  ${NSD_GetText} $OptDirEdit $R0
+  ${If} $R0 != ""
+    StrCpy $INSTDIR $R0
+  ${EndIf}
+  ${NSD_GetState} $OptDesktopCheck $R1
+  ${If} $R1 == ${BST_CHECKED}
+    StrCpy $OptDesktop "1"
+  ${Else}
+    StrCpy $OptDesktop "0"
+  ${EndIf}
+  ${NSD_GetState} $OptStartMenuCheck $R1
+  ${If} $R1 == ${BST_CHECKED}
+    StrCpy $OptStartMenu "1"
+  ${Else}
+    StrCpy $OptStartMenu "0"
+  ${EndIf}
+FunctionEnd
+
+Function CronazBrowseDir
+  ${NSD_GetText} $OptDirEdit $R0
+  nsDialogs::SelectFolderDialog "Choose installation folder" $R0
+  Pop $R1
+  ${If} $R1 != "error"
+    ${NSD_SetText} $OptDirEdit $R1
+  ${EndIf}
+FunctionEnd
+{{end}}
 Section "Installation" SecMain
   Call KillRunningApp
   StrCpy $R9 "0"
@@ -381,6 +496,7 @@ Section "Installation" SecMain
 SectionEnd
 
 Section "Uninstall"
+  Call un.KillRunningApp
   Delete "$DESKTOP\{{.AppName}}.lnk"
   Delete "$SMPROGRAMS\{{.AppName}}.lnk"
   SetRegView 64
@@ -728,7 +844,7 @@ func cmdBuild(args []string) error {
 		return err
 	}
 
-	outDir := resolveRel(rootDir, cfg.Output.Dir)
+	outDir := resolveRel(rootDir, cfg.BuildDist.Dir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return fmt.Errorf("cannot create output directory: %w", err)
 	}
@@ -738,6 +854,10 @@ func cmdBuild(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(tmpDir)
+
+	if *keepNSI {
+		*keepUI = true // the generated .nsi references the rendered ui/ dir — keep it too
+	}
 
 	uiMode := cfg.UI.Mode
 	if uiMode == "" {
@@ -766,7 +886,7 @@ func cmdBuild(args []string) error {
 		}
 	}
 
-	filename := applyTemplate(cfg.Output.Filename, map[string]string{
+	filename := applyTemplate(cfg.BuildDist.Filename, map[string]string{
 		"name":    strings.ReplaceAll(cfg.App.Name, " ", "-"),
 		"version": cfg.App.Version,
 	})
@@ -1182,6 +1302,7 @@ func collectPayloadItems(payloadDir string) ([]payloadItem, []string, int64, err
 	}
 
 	items := make([]payloadItem, 0, len(topEntries))
+	var cumSize int64
 	for _, e := range topEntries {
 		a := aggs[e.Name()]
 		if a == nil || a.files == 0 {
@@ -1192,11 +1313,26 @@ func collectPayloadItems(payloadDir string) ([]payloadItem, []string, int64, err
 		if e.IsDir() {
 			outDir = e.Name()
 		}
+		cumSize += a.size
+		pct := 0
+		if totalSize > 0 {
+			pct = int(95 * cumSize / totalSize)
+			if pct > 97 {
+				pct = 97
+			}
+		}
+		sleepMs := 55 + int(a.size/(32<<20))
+		if sleepMs > 300 {
+			sleepMs = 300
+		}
 		items = append(items, payloadItem{
-			AbsPath: escapeNSIS(abs),
-			IsDir:   e.IsDir(),
-			OutDir:  escapeNSIS(outDir),
-			Name:    escapeNSIS(e.Name()),
+			AbsPath:   escapeNSIS(abs),
+			IsDir:     e.IsDir(),
+			OutDir:    escapeNSIS(outDir),
+			Name:      escapeNSIS(e.Name()),
+			Percent:   pct,
+			SizeBytes: a.size,
+			SleepMs:   sleepMs,
 		})
 	}
 	if len(items) == 0 {
@@ -1205,11 +1341,12 @@ func collectPayloadItems(payloadDir string) ([]payloadItem, []string, int64, err
 
 	total := len(items)
 	for i := range items {
-		pct := ((i + 1) * 95) / total
-		if i+1 == total {
-			pct = 98
+		if totalSize == 0 {
+			items[i].Percent = ((i + 1) * 95) / total
 		}
-		items[i].Percent = pct
+		if i+1 == total {
+			items[i].Percent = 98
+		}
 		items[i].Index = i + 1
 		items[i].Total = total
 	}
@@ -1355,11 +1492,7 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 	manifest := uiManifest{
 		App: cfg.App,
 		Branding: manifestBrand{
-			PrimaryColor:    cfg.Branding.PrimaryColor,
-			AccentColor:     cfg.Branding.AccentColor,
-			BackgroundColor: cfg.Branding.BackgroundColor,
-			TextColor:       cfg.Branding.TextColor,
-			Logo:            logoRel,
+			Logo: logoRel,
 		},
 		Install: manifestInst{
 			DefaultDir:        displayDefaultDir,
@@ -1408,29 +1541,25 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 		}
 
 		vars := map[string]string{
-			"app.id":                   html.EscapeString(cfg.App.ID),
-			"app.name":                 html.EscapeString(cfg.App.Name),
-			"app.version":              html.EscapeString(cfg.App.Version),
-			"app.publisher":            html.EscapeString(cfg.App.Publisher),
-			"app.publisherUrl":         html.EscapeString(cfg.App.PublisherURL),
-			"app.tagline":              html.EscapeString(cfg.App.Tagline),
-			"branding.primaryColor":    html.EscapeString(cfg.Branding.PrimaryColor),
-			"branding.accentColor":     html.EscapeString(cfg.Branding.AccentColor),
-			"branding.backgroundColor": html.EscapeString(cfg.Branding.BackgroundColor),
-			"branding.textColor":       html.EscapeString(cfg.Branding.TextColor),
-			"branding.logo":            html.EscapeString(logoRel),
-			"install.defaultDir":       html.EscapeString(displayDefaultDir),
-			"install.mode":             html.EscapeString(cfg.Install.Mode),
-			"license.text":             html.EscapeString(licenseText),
-			"license.mustScroll":       fmt.Sprintf("%t", mustScroll),
-			"privacy.text":             html.EscapeString(privacyText),
-			"finish.runApp":            fmt.Sprintf("%t", runApp),
-			"page.id":                  html.EscapeString(id),
-			"page.index":               fmt.Sprintf("%d", idx+1),
-			"page.total":               fmt.Sprintf("%d", total),
+			"app.id":             html.EscapeString(cfg.App.ID),
+			"app.name":           html.EscapeString(cfg.App.Name),
+			"app.version":        html.EscapeString(cfg.App.Version),
+			"app.publisher":      html.EscapeString(cfg.App.Publisher),
+			"app.publisherUrl":   html.EscapeString(cfg.App.PublisherURL),
+			"app.tagline":        html.EscapeString(cfg.App.Tagline),
+			"branding.logo":      html.EscapeString(logoRel),
+			"install.defaultDir": html.EscapeString(displayDefaultDir),
+			"install.mode":       html.EscapeString(cfg.Install.Mode),
+			"license.text":       html.EscapeString(licenseText),
+			"license.mustScroll": fmt.Sprintf("%t", mustScroll),
+			"privacy.text":       html.EscapeString(privacyText),
+			"finish.runApp":      fmt.Sprintf("%t", runApp),
+			"page.id":            html.EscapeString(id),
+			"page.index":         fmt.Sprintf("%d", idx+1),
+			"page.total":         fmt.Sprintf("%d", total),
 		}
 
-		rendered := renderHTML(string(raw), vars, cfg.Branding)
+		rendered := renderHTML(string(raw), vars)
 		dstPath := filepath.Join(pagesOutDir, id+".html")
 		if err := os.WriteFile(dstPath, []byte(rendered), 0o644); err != nil {
 			return 0, fmt.Errorf("failed to write page %s: %w", dstPath, err)
@@ -1440,19 +1569,35 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 	return total, nil
 }
 
-func renderHTML(src string, vars map[string]string, brand BrandingConfig) string {
-	out := src
-	for k, v := range vars {
-		out = strings.ReplaceAll(out, "{{"+k+"}}", v)
+func renderHTML(src string, vars map[string]string) string {
+	// Single-pass {{key}} substitution: inserted values are never rescanned,
+	// so a license/text containing a literal "{{app.name}}" stays untouched.
+	var b strings.Builder
+	b.Grow(len(src) + 512)
+	for i := 0; i < len(src); {
+		j := strings.Index(src[i:], "{{")
+		if j < 0 {
+			b.WriteString(src[i:])
+			break
+		}
+		j += i
+		b.WriteString(src[i:j])
+		end := strings.Index(src[j+2:], "}}")
+		if end < 0 {
+			b.WriteString(src[j:])
+			break
+		}
+		key := src[j+2 : j+2+end]
+		if v, ok := vars[key]; ok {
+			b.WriteString(v)
+		} else {
+			b.WriteString(src[j : j+2+end+2])
+		}
+		i = j + 2 + end + 2
 	}
+	out := b.String()
 
-	inject := fmt.Sprintf(
-		"<style id=\"cronaz-vars\">:root{--cronaz-primary:%s;--cronaz-accent:%s;--cronaz-bg:%s;--cronaz-text:%s;}</style>\n",
-		brand.PrimaryColor,
-		brand.AccentColor,
-		brand.BackgroundColor,
-		brand.TextColor,
-	)
+	inject := ""
 	if !strings.Contains(out, "cronaz-bridge.js") {
 		inject += "<script src=\"../cronaz-bridge.js\" defer></script>\n"
 	}
@@ -1484,18 +1629,6 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	if cfg.App.Tagline == "" {
 		cfg.App.Tagline = fmt.Sprintf("This wizard will install %s on your computer.", cfg.App.Name)
 	}
-	if cfg.Branding.PrimaryColor == "" {
-		cfg.Branding.PrimaryColor = "#4f46e5"
-	}
-	if cfg.Branding.AccentColor == "" {
-		cfg.Branding.AccentColor = "#a855f7"
-	}
-	if cfg.Branding.BackgroundColor == "" {
-		cfg.Branding.BackgroundColor = "#0b0d14"
-	}
-	if cfg.Branding.TextColor == "" {
-		cfg.Branding.TextColor = "#f3f4f6"
-	}
 	if cfg.Pages.Dir == "" {
 		cfg.Pages.Dir = "installer/pages"
 	}
@@ -1515,11 +1648,11 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 			cfg.Install.DefaultDir = `${LOCALAPPDATA}\Programs\${appId}`
 		}
 	}
-	if cfg.Output.Dir == "" {
-		cfg.Output.Dir = "dist-installer"
+	if cfg.BuildDist.Dir == "" {
+		cfg.BuildDist.Dir = "dist-installer"
 	}
-	if cfg.Output.Filename == "" {
-		cfg.Output.Filename = "${name}-Setup-${version}.exe"
+	if cfg.BuildDist.Filename == "" {
+		cfg.BuildDist.Filename = "${name}-Setup-${version}.exe"
 	}
 
 	var errs []string

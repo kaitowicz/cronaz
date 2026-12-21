@@ -5,6 +5,26 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{{app.name}} — Powitanie</title>
   <style>
+    :root {
+      --cronaz-primary: #4f46e5;
+      --cronaz-accent: #a855f7;
+      --cronaz-bg: #0b0d14;
+      --cronaz-text: #f3f4f6;
+      --cronaz-primary-rgb: 79 70 229;
+      --cronaz-accent-rgb: 168 85 247;
+      --cronaz-bg-rgb: 11 13 20;
+      --cronaz-text-rgb: 243 244 246;
+      --cronaz-surface: #1b1d24;
+      --cronaz-surface-2: #292b31;
+      --cronaz-surface-rgb: 27 29 36;
+      --cronaz-border: rgb(243 244 246 / 0.14);
+      --cronaz-muted: rgb(243 244 246 / 0.68);
+      --cronaz-faint: rgb(243 244 246 / 0.45);
+      --cronaz-on-primary: #ffffff;
+      --cronaz-on-accent: #ffffff;
+      --cronaz-success: #16a34a;
+      --cronaz-error: #dc2626;
+    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       min-height: 100vh;
@@ -24,15 +44,15 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      background: rgba(19, 23, 34, 0.92);
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgb(var(--cronaz-surface-rgb) / 0.92);
+      border: 1px solid rgb(var(--cronaz-text-rgb) / 0.1);
       border-radius: 16px;
       padding: 32px;
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
     }
     .top { display: flex; justify-content: space-between; align-items: center; }
     .logo { height: 52px; width: auto; object-fit: contain; }
-    .step { font-size: 12px; color: rgba(255, 255, 255, 0.55); letter-spacing: 0.08em; text-transform: uppercase; }
+    .step { font-size: 12px; color: rgb(var(--cronaz-text-rgb) / 0.55); letter-spacing: 0.08em; text-transform: uppercase; }
     .hero { margin: 28px 0; }
     h1 { font-size: 30px; font-weight: 700; margin-bottom: 10px; }
     .badge {
@@ -44,8 +64,8 @@
       background: color-mix(in srgb, var(--cronaz-primary) 24%, transparent);
       border: 1px solid color-mix(in srgb, var(--cronaz-primary) 55%, transparent);
     }
-    p { font-size: 15px; line-height: 1.6; color: rgba(255, 255, 255, 0.78); max-width: 540px; }
-    .meta { margin-top: 14px; font-size: 13px; color: rgba(255, 255, 255, 0.55); }
+    p { font-size: 15px; line-height: 1.6; color: rgb(var(--cronaz-text-rgb) / 0.78); max-width: 540px; }
+    .meta { margin-top: 14px; font-size: 13px; color: rgb(var(--cronaz-text-rgb) / 0.55); }
     .actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
     button {
       border: 0;
@@ -57,12 +77,12 @@
     }
     .btn-primary {
       background: linear-gradient(135deg, var(--cronaz-primary), var(--cronaz-accent));
-      color: #fff;
+      color: var(--cronaz-on-primary);
     }
     .btn-ghost {
       background: transparent;
-      color: rgba(255, 255, 255, 0.68);
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: rgb(var(--cronaz-text-rgb) / 0.68);
+      border: 1px solid rgb(var(--cronaz-text-rgb) / 0.14);
     }
   </style>
 </head>

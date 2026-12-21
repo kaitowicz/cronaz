@@ -5,3 +5,5 @@ third_party/
 tools/
 dist-installer/
 .freebuff/
+dist-*/
+__pycache__/
