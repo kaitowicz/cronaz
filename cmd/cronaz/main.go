@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"text/template"
 	"time"
+	"unicode/utf16"
 
 	"github.com/kaitowicz/cronaz/internal/logo"
 )
@@ -144,6 +147,9 @@ type templateData struct {
 	ExeRelPath        string
 	ExeImageName      string
 	InstallerIcon     string
+	IconFileName      string
+	ExeDetectPS       string
+	ExeKillPS         string
 	UIMode            string
 	UIDir             string
 	UIHostExe         string
@@ -188,6 +194,8 @@ Var OptDesktopCheck
 Var OptStartMenuCheck
 {{end}}Var OptDesktop
 Var OptStartMenu
+Var AppCancelled
+Var InstallFailed
 {{if eq .UIMode "full"}}Var Action
 Var ChosenDir
 Var Beat
@@ -282,20 +290,35 @@ Function .onInit
         ${EndIf}
         Delete "$PLUGINSDIR\cmd.ini"
         Call KillRunningApp
-        StrCpy $R9 "1"
-        Call ExtractPayload
-        StrCpy $Installed "1"
+        ${If} $AppCancelled == "1"
+          WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "0"
+          WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Installation cancelled: the application is still running."
+          WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "error"
+          Sleep 300
+        ${Else}
+          StrCpy $R9 "1"
+          Call ExtractPayload
+          ${If} $InstallFailed != "1"
+            StrCpy $Installed "1"
+          ${EndIf}
+        ${EndIf}
       ${ElseIf} $Action == "cancel"
         Delete "$PLUGINSDIR\cmd.ini"
         ${If} $Installed == "1"
           SetErrorLevel 0
+        ${ElseIf} $InstallFailed == "1"
+          SetErrorLevel 2
         ${Else}
           SetErrorLevel 1602
         ${EndIf}
         Quit
       ${ElseIf} $Action == "close"
         Delete "$PLUGINSDIR\cmd.ini"
-        SetErrorLevel 0
+        ${If} $InstallFailed == "1"
+          SetErrorLevel 2
+        ${Else}
+          SetErrorLevel 0
+        ${EndIf}
         Quit
       ${EndIf}
     ${EndIf}
@@ -305,33 +328,136 @@ Function .onInit
 {{end}}
 FunctionEnd
 
-; Kills the running instance of the app so File doesn't lose files
-; locked by a process (reinstall/upgrade while the app is running).
-Function KillRunningApp
-{{if .ExeImageName}}  ${If} ${FileExists} "$INSTDIR\{{.ExeRelPath}}"
-    nsExec::ExecToLog 'taskkill /F /IM "{{.ExeImageName}}"'
-    Sleep 400
+; Pushes "1" on the stack when the app's exe image is running, "0" otherwise.
+Function AppIsRunning
+{{if .ExeDetectPS}}  nsExec::ExecToStack 'powershell -NoProfile -EncodedCommand {{.ExeDetectPS}}'
+  Pop $0
+  Pop $1
+  ${If} $1 != ""
+    Push "1"
+  ${Else}
+    Push "0"
   ${EndIf}
+{{else if .ExeImageName}}  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq {{.ExeImageName}}" /FO CSV /NH | findstr /I /C:"{{.ExeImageName}}"'
+  Pop $0
+  Pop $1
+  ${If} $1 != ""
+    Push "1"
+  ${Else}
+    Push "0"
+  ${EndIf}
+{{else}}  Push "0"
+{{end}}FunctionEnd
+
+; Asks the user whether to close the running app (skipped for /S), then kills
+; it: script payloads (.cmd/.bat/.ps1/...) go through a PowerShell
+; CommandLine match + Stop-Process, .exe payloads get a graceful taskkill /IM
+; first and taskkill /F /T escalation if it survives ~5 s.
+; Sets $AppCancelled to "1" when the user declines to close the app.
+Function KillRunningApp
+  StrCpy $AppCancelled "0"
+{{if or .ExeImageName .ExeDetectPS}}  Call AppIsRunning
+  Pop $0
+  ${If} $0 == "1"
+    ${IfNot} ${Silent}
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "The application is currently running.$\r$\nDo you want to close it and continue?" IDNO kill_declined
+    ${EndIf}
+{{if .ExeDetectPS}}    nsExec::ExecToLog 'powershell -NoProfile -EncodedCommand {{.ExeKillPS}}'
+    Sleep 400
+{{else}}    nsExec::ExecToLog 'taskkill /IM "{{.ExeImageName}}"'
+    StrCpy $1 0
+    ${Do}
+      Sleep 500
+      Call AppIsRunning
+      Pop $2
+      ${If} $2 == "0"
+        Goto kill_force_done
+      ${EndIf}
+      IntOp $1 $1 + 1
+    ${LoopUntil} $1 >= 10
+    kill_force_done:
+    nsExec::ExecToLog 'taskkill /F /IM "{{.ExeImageName}}" /T'
+    Sleep 400
+{{end}}    Goto kill_app_end
+    kill_declined:
+    StrCpy $AppCancelled "1"
+  ${EndIf}
+  kill_app_end:
 {{end}}FunctionEnd
 
 ; Uninstaller-side variant: functions called from the uninstall section must
-; be named un.* — same taskkill logic so locked files don't survive RMDir.
-Function un.KillRunningApp
-{{if .ExeImageName}}  ${If} ${FileExists} "$INSTDIR\{{.ExeRelPath}}"
-    nsExec::ExecToLog 'taskkill /F /IM "{{.ExeImageName}}"'
-    Sleep 400
+; be named un.* — same logic so locked files don't survive RMDir.
+Function un.AppIsRunning
+{{if .ExeDetectPS}}  nsExec::ExecToStack 'powershell -NoProfile -EncodedCommand {{.ExeDetectPS}}'
+  Pop $0
+  Pop $1
+  ${If} $1 != ""
+    Push "1"
+  ${Else}
+    Push "0"
   ${EndIf}
+{{else if .ExeImageName}}  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq {{.ExeImageName}}" /FO CSV /NH | findstr /I /C:"{{.ExeImageName}}"'
+  Pop $0
+  Pop $1
+  ${If} $1 != ""
+    Push "1"
+  ${Else}
+    Push "0"
+  ${EndIf}
+{{else}}  Push "0"
+{{end}}FunctionEnd
+
+Function un.KillRunningApp
+  StrCpy $AppCancelled "0"
+{{if or .ExeImageName .ExeDetectPS}}  Call un.AppIsRunning
+  Pop $0
+  ${If} $0 == "1"
+    ${IfNot} ${Silent}
+      MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "The application is currently running.$\r$\nDo you want to close it and continue with the uninstallation?" IDNO un_kill_declined
+    ${EndIf}
+{{if .ExeDetectPS}}    nsExec::ExecToLog 'powershell -NoProfile -EncodedCommand {{.ExeKillPS}}'
+    Sleep 400
+{{else}}    nsExec::ExecToLog 'taskkill /IM "{{.ExeImageName}}"'
+    StrCpy $1 0
+    ${Do}
+      Sleep 500
+      Call un.AppIsRunning
+      Pop $2
+      ${If} $2 == "0"
+        Goto un_kill_force_done
+      ${EndIf}
+      IntOp $1 $1 + 1
+    ${LoopUntil} $1 >= 10
+    un_kill_force_done:
+    nsExec::ExecToLog 'taskkill /F /IM "{{.ExeImageName}}" /T'
+    Sleep 400
+{{end}}    Goto un_kill_app_end
+    un_kill_declined:
+    StrCpy $AppCancelled "1"
+  ${EndIf}
+  un_kill_app_end:
 {{end}}FunctionEnd
 
 Function ExtractPayload
+  StrCpy $InstallFailed "0"
 {{range .PayloadItems}}
   {{if .OutDir}}SetOutPath "$INSTDIR\{{.OutDir}}"{{else}}SetOutPath "$INSTDIR"{{end}}
   {{if .IsDir}}File /r "{{.AbsPath}}\*.*"{{else}}File "{{.AbsPath}}"{{end}}
+  IfErrors extract_rollback
   ${If} $R9 == "1"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "extract"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "{{.Percent}}"
     WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Extracting: {{.Name}} ({{.Index}}/{{.Total}})"
     Sleep {{.SleepMs}}
+  ${EndIf}
+{{end}}
+{{if .IconFileName}}  SetOutPath "$INSTDIR"
+  File /oname={{.IconFileName}} "{{.InstallerIcon}}"
+  IfErrors extract_rollback
+  ${If} $R9 == "1"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "extract"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Extracting: {{.IconFileName}}"
+    Sleep 30
   ${EndIf}
 {{end}}
 
@@ -352,7 +478,7 @@ Function ExtractPayload
       WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "error"
       Sleep 60
     ${EndIf}
-    SetErrorLevel 2
+    Goto extract_rollback
   ${EndIf}
 
   ${If} $R9 == "1"
@@ -365,11 +491,12 @@ Function ExtractPayload
   ${EndIf}
 
   ; Standard NSIS backend: shortcuts, Add/Remove Programs entry, uninstaller.
+  ; Only reached when verification passed — failures jump to extract_rollback.
   ${If} $OptDesktop == "1"
-    CreateShortcut "$DESKTOP\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"
+    {{if .IconFileName}}CreateShortcut "$DESKTOP\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}" "" "$INSTDIR\{{.IconFileName}}" 0{{else}}CreateShortcut "$DESKTOP\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"{{end}}
   ${EndIf}
   ${If} $OptStartMenu == "1"
-    CreateShortcut "$SMPROGRAMS\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"
+    {{if .IconFileName}}CreateShortcut "$SMPROGRAMS\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}" "" "$INSTDIR\{{.IconFileName}}" 0{{else}}CreateShortcut "$SMPROGRAMS\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"{{end}}
   ${EndIf}
 
   SetRegView 64
@@ -379,7 +506,7 @@ Function ExtractPayload
   WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "InstallLocation" "$INSTDIR"
   WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "UninstallString" "$\"$INSTDIR\Uninstall.exe$\""
   WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "QuietUninstallString" "$\"$INSTDIR\Uninstall.exe$\" /S"
-  WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "DisplayIcon" "$INSTDIR\{{.Executable}}"
+  {{if .IconFileName}}WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "DisplayIcon" "$INSTDIR\{{.IconFileName}},0"{{else}}WriteRegStr ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "DisplayIcon" "$INSTDIR\{{.Executable}}"{{end}}
   WriteRegDWORD ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "EstimatedSize" {{.PayloadSizeKB}}
   WriteRegDWORD ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "NoModify" 1
   WriteRegDWORD ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "NoRepair" 1
@@ -395,6 +522,30 @@ Function ExtractPayload
       WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "done"
     ${EndIf}
   ${EndIf}
+  Goto extract_end
+
+  ; Rollback: remove everything this run may have created so a failed install
+  ; never leaves a half-installed app behind.
+extract_rollback:
+  ${IfNot} ${Silent}
+    ${If} $R9 != "1"
+      MessageBox MB_ICONSTOP|MB_OK "Installation failed: not all files could be extracted.$\r$\nThe installation was rolled back."
+    ${EndIf}
+  ${EndIf}
+  ${If} $OptDesktop == "1"
+    Delete "$DESKTOP\{{.AppName}}.lnk"
+  ${EndIf}
+  ${If} $OptStartMenu == "1"
+    Delete "$SMPROGRAMS\{{.AppName}}.lnk"
+  ${EndIf}
+  SetRegView 64
+  DeleteRegKey ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir /r "$INSTDIR"
+  StrCpy $InstallFailed "1"
+  SetErrorLevel 2
+
+extract_end:
 FunctionEnd
 
 {{if ne .UIMode "quick"}}; Fallback UI (nsDialogs) used only when WebView2 Runtime is missing on the machine.
@@ -491,17 +642,31 @@ FunctionEnd
 {{end}}
 Section "Installation" SecMain
   Call KillRunningApp
-  StrCpy $R9 "0"
-  Call ExtractPayload
+  ${If} $AppCancelled != "1"
+    StrCpy $R9 "0"
+    Call ExtractPayload
+    ${If} $InstallFailed == "1"
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${Else}
+    SetErrorLevel 1602
+    Quit
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
-  Call un.KillRunningApp
-  Delete "$DESKTOP\{{.AppName}}.lnk"
-  Delete "$SMPROGRAMS\{{.AppName}}.lnk"
-  SetRegView 64
-  DeleteRegKey ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}"
-  RMDir /r "$INSTDIR"
+{{if eq .ExecutionLevel "admin"}}  SetShellVarContext all
+{{end}}  Call un.KillRunningApp
+  ${If} $AppCancelled != "1"
+    Delete "$DESKTOP\{{.AppName}}.lnk"
+    Delete "$SMPROGRAMS\{{.AppName}}.lnk"
+    SetRegView 64
+    DeleteRegKey ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}"
+    RMDir /r "$INSTDIR"
+  ${Else}
+    SetErrorLevel 1602
+  ${EndIf}
 SectionEnd
 `
 
@@ -912,6 +1077,8 @@ func cmdBuild(args []string) error {
 		exeRel = escapeNSIS(rel)
 	}
 
+	exeDetectPS, exeKillPS := scriptProcessCommands(cfg.Payload.Executable)
+
 	installerIcon := ""
 	if cfg.Branding.Icon != "" {
 		iconPath := resolveRel(rootDir, cfg.Branding.Icon)
@@ -919,6 +1086,12 @@ func cmdBuild(args []string) error {
 			return fmt.Errorf("branding.icon does not exist or is not a file: %s", iconPath)
 		}
 		installerIcon = escapeNSIS(iconPath)
+	}
+
+	iconFileName := ""
+	if installerIcon != "" {
+		iconFileName = pickIconFileName(payloadDir)
+		verifyFiles = append(verifyFiles, escapeNSIS(iconFileName))
 	}
 
 	data := templateData{
@@ -934,6 +1107,9 @@ func cmdBuild(args []string) error {
 		ExeRelPath:        exeRel,
 		ExeImageName:      escapeNSIS(filepath.Base(cfg.Payload.Executable)),
 		InstallerIcon:     installerIcon,
+		IconFileName:      escapeNSIS(iconFileName),
+		ExeDetectPS:       exeDetectPS,
+		ExeKillPS:         exeKillPS,
 		UIMode:            uiMode,
 		UIDir:             escapeNSIS(uiDir),
 		UIHostExe:         escapeNSIS(uiHostExe),
@@ -1351,6 +1527,54 @@ func collectPayloadItems(payloadDir string) ([]payloadItem, []string, int64, err
 		items[i].Total = total
 	}
 	return items, verifyFiles, totalSize / 1024, nil
+}
+
+// scriptExts are payload "executables" that don't run as their own process
+// image — they execute inside a host (cmd.exe, powershell.exe, wscript.exe...),
+// so the running-app check must match Win32_Process.CommandLine instead of
+// tasklist /IM.
+var scriptExts = map[string]bool{
+	".cmd": true, ".bat": true, ".ps1": true, ".vbs": true, ".vbe": true,
+	".js": true, ".jse": true, ".wsf": true, ".wsh": true,
+}
+
+// scriptProcessCommands returns base64-encoded PowerShell commands (for
+// powershell -EncodedCommand) that detect and kill a running instance of a
+// script payload by matching the host process CommandLine against the file
+// name. Returns empty strings for regular .exe payloads.
+func scriptProcessCommands(executable string) (detect, kill string) {
+	if !scriptExts[strings.ToLower(filepath.Ext(executable))] {
+		return "", ""
+	}
+	pat := "*" + filepath.Base(executable) + "*"
+	hosts := "($_.Name -eq 'cmd.exe' -or $_.Name -eq 'powershell.exe' -or $_.Name -eq 'pwsh.exe' -or $_.Name -eq 'wscript.exe' -or $_.Name -eq 'cscript.exe')"
+	query := fmt.Sprintf("Get-CimInstance Win32_Process | Where-Object { %s -and $_.CommandLine -like '%s' }", hosts, pat)
+	detect = encodePSCommand(query + " | Select-Object -First 1 -ExpandProperty ProcessId")
+	kill = encodePSCommand(query + " | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+	return detect, kill
+}
+
+// encodePSCommand encodes a PowerShell script for -EncodedCommand
+// (UTF-16LE, base64).
+func encodePSCommand(script string) string {
+	u := utf16.Encode([]rune(script))
+	b := make([]byte, len(u)*2)
+	for i, c := range u {
+		binary.LittleEndian.PutUint16(b[i*2:], c)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// pickIconFileName chooses a filename inside $INSTDIR for the branding .ico
+// that shortcuts and the uninstall registry entry will point at, avoiding
+// collisions with files already present in the payload.
+func pickIconFileName(payloadDir string) string {
+	for _, name := range []string{"icon.ico", "app-icon.ico", "app-icon-2.ico"} {
+		if _, err := os.Stat(filepath.Join(payloadDir, name)); err != nil {
+			return name
+		}
+	}
+	return "app-icon-2.ico"
 }
 
 func resolveOrBuildUIHost(override, tmpDir string) (string, error) {
