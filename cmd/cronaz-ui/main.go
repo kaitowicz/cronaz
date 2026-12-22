@@ -48,6 +48,23 @@ type Manifest struct {
 		File       string `json:"file"`
 		MustScroll bool   `json:"mustScroll"`
 	} `json:"pages"`
+	Requirements *struct {
+		Page       string   `json:"page"`
+		Mode       string   `json:"mode"`
+		MinWindows string   `json:"minWindows"`
+		Arch       []string `json:"arch"`
+		MinRamMb   int      `json:"minRamMb"`
+		MinDiskMb  int      `json:"minDiskMb"`
+	} `json:"requirements"`
+}
+
+// RequirementCheck is one entry of the hardware/OS check passed to pages as
+// window.cronaz.getRequirements() -> [{ key, required, actual, ok }].
+type RequirementCheck struct {
+	Key      string `json:"key"`
+	Required any    `json:"required"`
+	Actual   any    `json:"actual"`
+	OK       bool   `json:"ok"`
 }
 
 type HostMessage struct {
@@ -76,8 +93,12 @@ type AppHost struct {
 	exePath      string
 	stopPoll     chan struct{}
 	stopBeat     chan struct{}
-	beat         int
-	closed       bool
+	beat               int
+	closed             bool
+	requirements       []RequirementCheck
+	requirementsMode   string
+	requirementsFailed bool
+	onRequirements     bool
 }
 
 func main() {
@@ -110,6 +131,13 @@ func main() {
 	if len(manifest.Pages) == 0 {
 		os.Exit(1)
 	}
+
+	reqMode := "warn"
+	if manifest.Requirements != nil && manifest.Requirements.Mode != "" {
+		reqMode = manifest.Requirements.Mode
+	}
+	reqChecks, reqFailed := readRequirements(filepath.Join(absIPC, "requirements.ini"), &reqMode)
+	onRequirements := reqFailed && manifest.Requirements != nil && manifest.Requirements.Page != ""
 
 	stateINI := readINI(filepath.Join(absIPC, "state.ini"))
 	defaultDir := manifest.Install.DefaultDir
@@ -155,8 +183,12 @@ func main() {
 			DesktopShortcut:   manifest.Install.DesktopShortcut,
 			StartMenuShortcut: manifest.Install.StartMenuShortcut,
 		},
-		stopPoll: make(chan struct{}),
-		stopBeat: make(chan struct{}),
+		stopPoll:           make(chan struct{}),
+		stopBeat:           make(chan struct{}),
+		requirements:       reqChecks,
+		requirementsMode:   reqMode,
+		requirementsFailed: reqFailed,
+		onRequirements:     onRequirements,
 	}
 
 	// Watchdog heartbeat: NSIS polls heartbeat.ini and falls back to its
@@ -167,8 +199,13 @@ func main() {
 	w.Init(`window.__CRONAZ_NATIVE_HOST__ = true;`)
 	_ = w.Bind("__cronazHostSend", host.handleMessage)
 
-	// Navigate to first page (welcome.html).
-	host.navigateIndex(0)
+	// Navigate to the requirements page when a check failed, otherwise to the
+	// first wizard page (welcome.html).
+	if onRequirements {
+		host.navigateRequirements()
+	} else {
+		host.navigateIndex(0)
+	}
 
 	w.Run()
 
@@ -195,12 +232,25 @@ func (h *AppHost) handleMessage(raw string) {
 	switch msg.Type {
 	case "ready":
 		h.pushState()
+		h.pushRequirements()
+	case "continue":
+		h.continueRequirements()
 	case "next":
-		h.step(1)
+		if h.isOnRequirements() {
+			h.continueRequirements()
+		} else {
+			h.step(1)
+		}
 	case "skip":
-		h.step(1)
+		if h.isOnRequirements() {
+			h.continueRequirements()
+		} else {
+			h.step(1)
+		}
 	case "back":
-		h.step(-1)
+		if !h.isOnRequirements() {
+			h.step(-1)
+		}
 	case "setOption":
 		var opt struct {
 			Key   string          `json:"key"`
@@ -282,6 +332,36 @@ func (h *AppHost) step(delta int) {
 	h.navigateIndex(next)
 }
 
+func (h *AppHost) isOnRequirements() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.onRequirements
+}
+
+// continueRequirements leaves the requirements page for the first wizard page.
+// It only works in "warn" mode; in "block" mode the page cannot be left.
+func (h *AppHost) continueRequirements() {
+	h.mu.Lock()
+	if !h.onRequirements || h.requirementsMode == "block" {
+		h.mu.Unlock()
+		return
+	}
+	h.onRequirements = false
+	h.mu.Unlock()
+	h.navigateIndex(0)
+}
+
+func (h *AppHost) navigateRequirements() {
+	if h.manifest.Requirements == nil || h.manifest.Requirements.Page == "" {
+		return
+	}
+	fullPath := filepath.Join(h.uiDir, filepath.FromSlash(h.manifest.Requirements.Page))
+	u := fileURL(fullPath)
+	h.w.Dispatch(func() {
+		h.w.Navigate(u)
+	})
+}
+
 func (h *AppHost) navigateIndex(idx int) {
 	h.mu.Lock()
 	if idx < 0 || idx >= len(h.manifest.Pages) {
@@ -289,6 +369,7 @@ func (h *AppHost) navigateIndex(idx int) {
 		return
 	}
 	h.currentIndex = idx
+	h.onRequirements = false
 	page := h.manifest.Pages[idx]
 	h.mu.Unlock()
 
@@ -446,6 +527,56 @@ func (h *AppHost) pushState() {
 	st := h.state
 	h.mu.Unlock()
 	h.pushEvent("state", st)
+}
+
+func (h *AppHost) pushRequirements() {
+	h.mu.Lock()
+	checks := h.requirements
+	mode := h.requirementsMode
+	failed := h.requirementsFailed
+	h.mu.Unlock()
+	if len(checks) == 0 {
+		return
+	}
+	h.pushEvent("requirements", map[string]any{
+		"mode":   mode,
+		"failed": failed,
+		"checks": checks,
+	})
+}
+
+// readRequirements parses requirements.ini written by NSIS CheckRequirements.
+func readRequirements(path string, mode *string) ([]RequirementCheck, bool) {
+	vals := readINI(path)
+	if len(vals) == 0 {
+		return nil, false
+	}
+	if m := vals["mode"]; m != "" {
+		*mode = m
+	}
+	var checks []RequirementCheck
+	addCheck := func(key string, numeric bool) {
+		req, ok := vals[key+".required"]
+		if !ok || req == "" {
+			return
+		}
+		act := vals[key+".actual"]
+		c := RequirementCheck{Key: key, Required: req, Actual: act, OK: vals[key+".ok"] == "1"}
+		if numeric {
+			if n, err := strconv.Atoi(req); err == nil {
+				c.Required = n
+			}
+			if n, err := strconv.Atoi(act); err == nil {
+				c.Actual = n
+			}
+		}
+		checks = append(checks, c)
+	}
+	addCheck("windows", false)
+	addCheck("arch", false)
+	addCheck("ram", true)
+	addCheck("disk", true)
+	return checks, vals["failed"] == "1"
 }
 
 func (h *AppHost) pushEvent(evType string, payload any) {

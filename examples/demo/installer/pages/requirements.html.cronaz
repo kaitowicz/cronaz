@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{app.name}} — Wymagania systemowe</title>
+  <style>
+    :root {
+      --cronaz-primary: #4f46e5;
+      --cronaz-accent: #a855f7;
+      --cronaz-bg: #0b0d14;
+      --cronaz-text: #f3f4f6;
+      --cronaz-primary-rgb: 79 70 229;
+      --cronaz-accent-rgb: 168 85 247;
+      --cronaz-bg-rgb: 11 13 20;
+      --cronaz-text-rgb: 243 244 246;
+      --cronaz-surface: #1b1d24;
+      --cronaz-surface-2: #292b31;
+      --cronaz-surface-rgb: 27 29 36;
+      --cronaz-border: rgb(243 244 246 / 0.14);
+      --cronaz-muted: rgb(243 244 246 / 0.68);
+      --cronaz-faint: rgb(243 244 246 / 0.45);
+      --cronaz-on-primary: #ffffff;
+      --cronaz-on-accent: #ffffff;
+      --cronaz-success: #16a34a;
+      --cronaz-error: #dc2626;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at top right, color-mix(in srgb, var(--cronaz-accent) 22%, transparent), transparent 45%),
+                  radial-gradient(circle at bottom left, color-mix(in srgb, var(--cronaz-primary) 24%, transparent), transparent 45%),
+                  var(--cronaz-bg);
+      color: var(--cronaz-text);
+      font-family: "Segoe UI", system-ui, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      width: min(680px, 100%);
+      min-height: 440px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: rgb(var(--cronaz-surface-rgb) / 0.92);
+      border: 1px solid rgb(var(--cronaz-text-rgb) / 0.1);
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+    .top { display: flex; justify-content: space-between; align-items: center; }
+    .logo { height: 52px; width: auto; object-fit: contain; }
+    .step { font-size: 12px; color: rgb(var(--cronaz-text-rgb) / 0.55); letter-spacing: 0.08em; text-transform: uppercase; }
+    .hero { margin: 20px 0; }
+    h1 { font-size: 26px; font-weight: 700; margin-bottom: 10px; }
+    p { font-size: 14px; line-height: 1.6; color: rgb(var(--cronaz-text-rgb) / 0.78); max-width: 560px; }
+    ul.reqs { list-style: none; margin-top: 18px; display: flex; flex-direction: column; gap: 8px; }
+    ul.reqs li {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid rgb(var(--cronaz-text-rgb) / 0.1);
+      background: rgb(var(--cronaz-text-rgb) / 0.03);
+      font-size: 13.5px;
+    }
+    ul.reqs li.fail {
+      border-color: color-mix(in srgb, var(--cronaz-error) 55%, transparent);
+      background: color-mix(in srgb, var(--cronaz-error) 12%, transparent);
+    }
+    ul.reqs li.ok {
+      border-color: color-mix(in srgb, var(--cronaz-success) 45%, transparent);
+      background: color-mix(in srgb, var(--cronaz-success) 10%, transparent);
+    }
+    .req-name { font-weight: 600; }
+    .req-detail { color: rgb(var(--cronaz-text-rgb) / 0.7); }
+    .actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 20px; }
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 11px 22px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--cronaz-primary), var(--cronaz-accent));
+      color: var(--cronaz-on-primary);
+    }
+    .btn-ghost {
+      background: transparent;
+      color: rgb(var(--cronaz-text-rgb) / 0.68);
+      border: 1px solid rgb(var(--cronaz-text-rgb) / 0.14);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <header class="top">
+      <img class="logo" src="{{branding.logo}}" alt="{{app.name}}" />
+      <span class="step">Wymagania systemowe</span>
+    </header>
+
+    <section class="hero">
+      <h1>Ten komputer nie spełnia wymagań</h1>
+      <p>Instalator {{app.name}} sprawdził wymagania systemowe. Poniżej znajduje się lista sprawdzeń — czerwone pozycje nie zostały spełnione.</p>
+      <ul class="reqs" id="req-list"></ul>
+    </section>
+
+    <footer class="actions">
+      <button class="btn-ghost" type="button" data-cronaz-action="cancel">Zamknij</button>
+      <button class="btn-primary" id="btn-continue" type="button" data-cronaz-action="continue">Instaluj mimo to</button>
+    </footer>
+  </main>
+  <script>
+    (function () {
+      function labels(key) {
+        if (key === 'windows') return 'Windows';
+        if (key === 'arch') return 'Architektura';
+        if (key === 'ram') return 'Pamięć RAM (MB)';
+        if (key === 'disk') return 'Wolne miejsce na dysku (MB)';
+        return key;
+      }
+      function render(list) {
+        var ul = document.getElementById('req-list');
+        if (!ul) return;
+        ul.innerHTML = '';
+        var items = list || [];
+        if (!items.length) {
+          var li = document.createElement('li');
+          li.textContent = 'Brak danych o wymaganiach.';
+          ul.appendChild(li);
+          return;
+        }
+        for (var i = 0; i < items.length; i++) {
+          var item = items[i];
+          var li = document.createElement('li');
+          li.className = item.ok ? 'ok' : 'fail';
+          var name = document.createElement('span');
+          name.className = 'req-name';
+          name.textContent = labels(item.key);
+          var detail = document.createElement('span');
+          detail.className = 'req-detail';
+          detail.textContent = 'wymagane: ' + item.required + ' · wykryto: ' + item.actual + (item.ok ? ' ✓' : ' ✗');
+          li.appendChild(name);
+          li.appendChild(detail);
+          ul.appendChild(li);
+        }
+      }
+      document.addEventListener('DOMContentLoaded', function () {
+        if (!window.cronaz) return;
+        if (window.cronaz.getRequirementsMode && window.cronaz.getRequirementsMode() === 'block') {
+          var btn = document.getElementById('btn-continue');
+          if (btn) btn.style.display = 'none';
+        }
+        render(window.cronaz.getRequirements ? window.cronaz.getRequirements() : []);
+        if (window.cronaz.onRequirements) {
+          window.cronaz.onRequirements(render);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

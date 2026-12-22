@@ -24,6 +24,14 @@
       "runApp": true
     }
   },
+  "requirements": {
+    "pages": "installer/pages/requirements.html.cronaz",
+    "mode": "warn",
+    "minWindows": "10",
+    "arch": ["x64"],
+    "minRamMb": 4096,
+    "minDiskMb": 500
+  },
   "payload": {
     "from": "./payload",
     "executable": "hello.cmd"

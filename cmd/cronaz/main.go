@@ -24,13 +24,14 @@ import (
 )
 
 type Config struct {
-	App       AppConfig      `json:"app"`
-	Branding  BrandingConfig `json:"branding"`
-	Pages     PagesConfig    `json:"pages"`
-	Payload   PayloadConfig  `json:"payload"`
-	Install   InstallConfig  `json:"install"`
-	UI        UIConfig       `json:"ui"`
-	BuildDist OutputConfig   `json:"build_dist"`
+	App          AppConfig           `json:"app"`
+	Branding     BrandingConfig      `json:"branding"`
+	Pages        PagesConfig         `json:"pages"`
+	Payload      PayloadConfig       `json:"payload"`
+	Install      InstallConfig       `json:"install"`
+	UI           UIConfig            `json:"ui"`
+	Requirements *RequirementsConfig `json:"requirements"`
+	BuildDist    OutputConfig        `json:"build_dist"`
 }
 
 type AppConfig struct {
@@ -92,12 +93,33 @@ type UIConfig struct {
 	Mode string `json:"mode"`
 }
 
+// RequirementsConfig describes optional hardware/OS checks run in NSIS
+// before the first wizard page. The whole section is optional.
+type RequirementsConfig struct {
+	Pages      string   `json:"pages"`
+	Mode       string   `json:"mode"`
+	MinWindows string   `json:"minWindows"`
+	Arch       []string `json:"arch"`
+	MinRamMb   int      `json:"minRamMb"`
+	MinDiskMb  int      `json:"minDiskMb"`
+}
+
 type uiManifest struct {
-	App      AppConfig      `json:"app"`
-	Branding manifestBrand  `json:"branding"`
-	Install  manifestInst   `json:"install"`
-	Finish   manifestFinish `json:"finish"`
-	Pages    []manifestPage `json:"pages"`
+	App          AppConfig             `json:"app"`
+	Branding     manifestBrand         `json:"branding"`
+	Install      manifestInst          `json:"install"`
+	Finish       manifestFinish        `json:"finish"`
+	Pages        []manifestPage        `json:"pages"`
+	Requirements *manifestRequirements `json:"requirements,omitempty"`
+}
+
+type manifestRequirements struct {
+	Page       string   `json:"page,omitempty"`
+	Mode       string   `json:"mode"`
+	MinWindows string   `json:"minWindows,omitempty"`
+	Arch       []string `json:"arch,omitempty"`
+	MinRamMb   int      `json:"minRamMb,omitempty"`
+	MinDiskMb  int      `json:"minDiskMb,omitempty"`
 }
 
 type manifestBrand struct {
@@ -161,6 +183,21 @@ type templateData struct {
 	PayloadSizeKB     int64
 	DesktopShortcut   string
 	StartMenuShortcut string
+
+	HasRequirements bool
+	ReqMode         string
+	ReqCheckWindows bool
+	ReqMinWindows   string
+	ReqWinMajor     int
+	ReqWinMinor     int
+	ReqWinBuild     int
+	ReqCheckArch    bool
+	ReqArchList     []string
+	ReqArchDisplay  string
+	ReqCheckRam     bool
+	ReqMinRamMb     int
+	ReqCheckDisk    bool
+	ReqMinDiskMb    int
 }
 
 const nsisTemplate = `Unicode true
@@ -202,6 +239,9 @@ Var Beat
 Var LastBeat
 Var Stale
 Var Installed
+{{end}}{{if .HasRequirements}}Var ReqFailed
+Var ReqMissing
+Var ReqAbort
 {{end}}
 
 {{if ne .UIMode "quick"}}Page custom CronazWelcomePage
@@ -210,6 +250,137 @@ Page custom CronazOptionsPage CronazOptionsPageLeave{{end}}
 
 !insertmacro MUI_LANGUAGE "English"
 
+{{if .HasRequirements}}; Checks the machine against the optional requirements section. Writes the
+; result (mode, failed and per-check required/actual/ok) to requirements.ini
+; so the WebView2 host can show it on the custom requirements page.
+Function CheckRequirements
+  InitPluginsDir
+  Delete "$PLUGINSDIR\requirements.ini"
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "mode" "{{.ReqMode}}"
+  StrCpy $ReqFailed "0"
+  StrCpy $ReqMissing ""
+{{if .ReqCheckWindows}}
+  ; Windows version via ntdll!RtlGetVersion (GetVersionEx lies without a manifest).
+  System::Alloc 276
+  Pop $R0
+  System::Call '*$R0(i 276)'
+  System::Call 'ntdll::RtlGetVersion(p $R0)i.r0'
+  System::Call '*$R0(i .R1, i .R2, i .R3, i .R4)'
+  System::Free $R0
+  StrCpy $R5 "unknown"
+  StrCpy $R6 "0"
+  IntCmp $0 0 win_compare win_store win_store
+win_compare:
+  StrCpy $R5 "$R2.$R3.$R4"
+  IntCmp $R2 {{.ReqWinMajor}} win_eq win_store win_yes
+win_eq:
+  IntCmp $R3 {{.ReqWinMinor}} win_min_eq win_store win_yes
+win_min_eq:
+  IntCmp $R4 {{.ReqWinBuild}} win_yes win_store win_yes
+win_yes:
+  StrCpy $R6 "1"
+win_store:
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "windows.required" "{{.ReqMinWindows}}"
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "windows.actual" "$R5"
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "windows.ok" "$R6"
+  ${If} $R6 == "0"
+    StrCpy $ReqFailed "1"
+    StrCpy $ReqMissing "$ReqMissing$\r$\n- Windows {{.ReqMinWindows}} or newer (found: $R5)"
+  ${EndIf}
+{{end}}{{if .ReqCheckArch}}
+  ReadEnvStr $R5 "PROCESSOR_ARCHITEW6432"
+  ${If} $R5 == ""
+    ReadEnvStr $R5 "PROCESSOR_ARCHITECTURE"
+  ${EndIf}
+  ${If} $R5 == "AMD64"
+    StrCpy $R5 "x64"
+  ${ElseIf} $R5 == "x86"
+    StrCpy $R5 "x86"
+  ${ElseIf} $R5 == "ARM64"
+    StrCpy $R5 "arm64"
+  ${ElseIf} $R5 == "ARM"
+    StrCpy $R5 "arm"
+  ${EndIf}
+  StrCpy $R6 "0"
+{{range .ReqArchList}}  ${If} $R5 == "{{.}}"
+    StrCpy $R6 "1"
+  ${EndIf}
+{{end}}  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "arch.required" "{{.ReqArchDisplay}}"
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "arch.actual" "$R5"
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "arch.ok" "$R6"
+  ${If} $R6 == "0"
+    StrCpy $ReqFailed "1"
+    StrCpy $ReqMissing "$ReqMissing$\r$\n- Architecture: {{.ReqArchDisplay}} (found: $R5)"
+  ${EndIf}
+{{end}}{{if .ReqCheckRam}}
+  System::Alloc 64
+  Pop $R0
+  System::Call '*$R0(i 64)'
+  System::Call 'kernel32::GlobalMemoryStatusEx(p $R0)i.r0'
+  System::Call '*$R0(i .R1, i .R2, l .R3)'
+  System::Free $R0
+  StrCpy $R5 "0"
+  IntCmp $0 0 ram_store ram_read ram_read
+ram_read:
+  System::Int64Op $R3 / 1048576
+  Pop $R5
+ram_store:
+  StrCpy $R6 "1"
+  IntCmp $R5 {{.ReqMinRamMb}} ram_ok ram_fail ram_ok
+ram_fail:
+  StrCpy $R6 "0"
+ram_ok:
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "ram.required" "{{.ReqMinRamMb}}"
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "ram.actual" "$R5"
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "ram.ok" "$R6"
+  ${If} $R6 == "0"
+    StrCpy $ReqFailed "1"
+    StrCpy $ReqMissing "$ReqMissing$\r$\n- RAM: {{.ReqMinRamMb}} MB (found: $R5 MB)"
+  ${EndIf}
+{{end}}{{if .ReqCheckDisk}}
+  ; Free space on the drive of the target install folder ($INSTDIR).
+  StrCpy $R5 "0"
+  System::Call 'kernel32::GetDiskFreeSpaceExW(t "$INSTDIR", *l .R1, *l .R2, *l .R3) i.r0'
+  IntCmp $0 0 disk_try_root disk_compute disk_compute
+disk_try_root:
+  StrCpy $R4 $INSTDIR 2
+  StrCpy $R6 $INSTDIR 1 1
+  ${If} $R6 == ":"
+    StrCpy $R4 "$R4\"
+    System::Call 'kernel32::GetDiskFreeSpaceExW(t "$R4", *l .R1, *l .R2, *l .R3) i.r0'
+  ${EndIf}
+  IntCmp $0 0 disk_zero disk_compute disk_compute
+disk_compute:
+  System::Int64Op $R1 / 1048576
+  Pop $R5
+disk_zero:
+  StrCpy $R6 "1"
+  IntCmp $R5 {{.ReqMinDiskMb}} disk_ok disk_fail disk_ok
+disk_fail:
+  StrCpy $R6 "0"
+disk_ok:
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "disk.required" "{{.ReqMinDiskMb}}"
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "disk.actual" "$R5"
+  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "disk.ok" "$R6"
+  ${If} $R6 == "0"
+    StrCpy $ReqFailed "1"
+    StrCpy $ReqMissing "$ReqMissing$\r$\n- Free disk space: {{.ReqMinDiskMb}} MB (found: $R5 MB)"
+  ${EndIf}
+{{end}}  WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "failed" "$ReqFailed"
+FunctionEnd
+
+; Message-box variant of the requirements warning, used in quick/wizard modes
+; and when WebView2 is unavailable (no HTML page). Sets $ReqAbort to "1" to stop.
+Function ShowRequirementsMessage
+  StrCpy $ReqAbort "0"
+{{if eq .ReqMode "block"}}  MessageBox MB_OK|MB_ICONSTOP "This computer does not meet the requirements for {{.AppName}}:$ReqMissing$\r$\n$\r$\nInstallation cannot continue." /SD IDOK
+  StrCpy $ReqAbort "1"
+{{else}}  MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "This computer does not meet all requirements for {{.AppName}}:$ReqMissing$\r$\n$\r$\nDo you want to continue the installation anyway?" IDYES req_msg_continue IDNO req_msg_abort
+req_msg_abort:
+  StrCpy $ReqAbort "1"
+req_msg_continue:
+{{end}}FunctionEnd
+{{end}}
 Function .onInit
   StrCpy $OptDesktop "{{.DesktopShortcut}}"
   StrCpy $OptStartMenu "{{.StartMenuShortcut}}"
@@ -221,7 +392,13 @@ Function .onInit
   ${If} ${Silent}
     Return
   ${EndIf}
-{{if eq .UIMode "full"}}
+{{if .HasRequirements}}  Call CheckRequirements
+{{if ne .UIMode "full"}}  Call ShowRequirementsMessage
+  ${If} $ReqAbort == "1"
+    SetErrorLevel 1602
+    Quit
+  ${EndIf}
+{{end}}{{end}}{{if eq .UIMode "full"}}
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\cronaz-ui"
   File /r "{{.UIDir}}\*.*"
@@ -271,7 +448,14 @@ Function .onInit
 
       ${If} $Action == "fallback"
         Delete "$PLUGINSDIR\cmd.ini"
-        Return
+{{if .HasRequirements}}        ${If} $ReqFailed == "1"
+          Call ShowRequirementsMessage
+          ${If} $ReqAbort == "1"
+            SetErrorLevel 1602
+            Quit
+          ${EndIf}
+        ${EndIf}
+{{end}}        Return
       ${ElseIf} $Action == "install"
         ReadINIStr $ChosenDir "$PLUGINSDIR\cmd.ini" "cronaz" "installPath"
         ReadINIStr $OptDesktop "$PLUGINSDIR\cmd.ini" "cronaz" "desktopShortcut"
@@ -679,6 +863,10 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
   var isWebViewPlugin = !!(!isGoHost && window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function');
   var isNative = isGoHost || isWebViewPlugin;
   var progressListeners = [];
+  var requirements = [];
+  var requirementsLoaded = false;
+  var requirementsListeners = [];
+  var requirementsMode = (manifest.requirements && manifest.requirements.mode) || 'warn';
 
   function loadState() {
     try {
@@ -734,6 +922,24 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
     }
   }
 
+  function emitRequirements() {
+    for (var i = 0; i < requirementsListeners.length; i++) {
+      try { requirementsListeners[i](requirements.slice()); } catch (_) {}
+    }
+  }
+
+  function previewRequirements() {
+    var cfg = manifest.requirements;
+    if (!cfg) return;
+    var list = [];
+    if (cfg.minWindows) list.push({ key: 'windows', required: cfg.minWindows, actual: 'preview', ok: false });
+    if (cfg.arch && cfg.arch.length) list.push({ key: 'arch', required: cfg.arch.join(', '), actual: 'preview', ok: false });
+    if (cfg.minRamMb) list.push({ key: 'ram', required: cfg.minRamMb, actual: 0, ok: false });
+    if (cfg.minDiskMb) list.push({ key: 'disk', required: cfg.minDiskMb, actual: 0, ok: false });
+    requirements = list;
+    requirementsLoaded = true;
+  }
+
   function syncBoundInputs() {
     var nodes = document.querySelectorAll('[data-cronaz-bind]');
     for (var i = 0; i < nodes.length; i++) {
@@ -761,6 +967,13 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
   function handleIncomingHostMessage(msg) {
     msg = msg || {};
     if (msg.type === 'progress') emitProgress(msg.payload || {});
+    if (msg.type === 'requirements' && msg.payload) {
+      var rp = msg.payload;
+      if (rp.checks) requirements = rp.checks;
+      if (rp.mode) requirementsMode = rp.mode;
+      requirementsLoaded = true;
+      emitRequirements();
+    }
     if (msg.type === 'dirSelected' && msg.payload && msg.payload.path) {
       state.installPath = msg.payload.path;
       saveState(state);
@@ -795,6 +1008,12 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
   function skip() {
     if (sendHost('skip')) return;
     navigateTo(currentPageIndex() + 1);
+  }
+
+  function continueInstall() {
+    if (requirementsMode === 'block') return;
+    if (sendHost('continue')) return;
+    navigateTo(0);
   }
 
   function cancel() {
@@ -872,6 +1091,17 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
     launch: launch,
     chooseDir: chooseDir,
     setOption: setOption,
+    getRequirementsMode: function () { return requirementsMode; },
+    getRequirements: function () { return requirements.slice(); },
+    onRequirements: function (cb) {
+      if (typeof cb !== 'function') return;
+      requirementsListeners.push(cb);
+      if (requirementsLoaded) {
+        try { cb(requirements.slice()); } catch (_) {}
+      }
+    },
+    continueInstall: continueInstall,
+    continue: continueInstall,
     onProgress: function (cb) {
       if (typeof cb === 'function') progressListeners.push(cb);
     }
@@ -880,6 +1110,10 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
   document.addEventListener('DOMContentLoaded', function () {
     syncBoundInputs();
     applyConfigVisibility();
+    if (!isNative && manifest.requirements) {
+      previewRequirements();
+      emitRequirements();
+    }
     sendHost('ready');
 
     document.addEventListener('input', function (ev) {
@@ -911,6 +1145,7 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
           if (action === 'next') next();
           else if (action === 'back') back();
           else if (action === 'skip') skip();
+          else if (action === 'continue') continueInstall();
           else if (action === 'install') install();
           else if (action === 'choose-dir') chooseDir();
           else if (action === 'cancel') cancel();
@@ -929,6 +1164,8 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
   });
 })();
 `
+
+const version = "0.2.0"
 
 const pageFileExt = ".html.cronaz"
 
@@ -956,6 +1193,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "cronaz: error: %v\n", err)
 			os.Exit(1)
 		}
+	case "version", "-version", "--version":
+		fmt.Printf("cronaz %s\n", version)
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -967,10 +1206,117 @@ func main() {
 
 func usage() {
 	logo.Print(os.Stdout)
+	fmt.Printf("cronaz %s\n\n", version)
 	fmt.Println("Usage:")
-	fmt.Println("  cronaz build -c <path/to/cronaz.json> [--makensis <path>] [--ui-host <path>] [--keep-nsi] [--keep-ui]")
+	fmt.Println("  cronaz build -c <path/to/cronaz.json> [--makensis <path>] [--ui-host <path>] [--keep-nsi] [--keep-ui] [--verbose] [--quiet]")
 	fmt.Println("  cronaz install [--dir <path>] [--no-path]   — installs cronaz to %LOCALAPPDATA%\\Programs\\cronaz and adds it to PATH")
 	fmt.Println("  cronaz uninstall [--dir <path>]           — removes the cronaz installation and its PATH entry")
+	fmt.Println("  cronaz version                           — prints the cronaz version")
+}
+
+const (
+	logQuiet   = 0
+	logNormal  = 1
+	logVerbose = 2
+)
+
+// buildLog writes build progress to stdout (normal/verbose) and errors to
+// stderr. Level 0 (quiet) keeps only the final result and errors.
+type buildLog struct {
+	level int
+	out   io.Writer
+	err   io.Writer
+}
+
+func newBuildLog(level int) *buildLog {
+	return &buildLog{level: level, out: os.Stdout, err: os.Stderr}
+}
+
+func (l *buildLog) info(format string, a ...any) {
+	if l != nil && l.level >= logNormal {
+		fmt.Fprintf(l.out, "cronaz: "+format+"\n", a...)
+	}
+}
+
+func (l *buildLog) detail(format string, a ...any) {
+	if l != nil && l.level >= logVerbose {
+		fmt.Fprintf(l.out, "cronaz:   "+format+"\n", a...)
+	}
+}
+
+func (l *buildLog) errorf(format string, a ...any) {
+	if l != nil && l.err != nil {
+		fmt.Fprintf(l.err, "cronaz: "+format+"\n", a...)
+	}
+}
+
+// shortenPath keeps the tail of a long path so log lines do not wrap.
+func shortenPath(p string, max int) string {
+	if max < 8 {
+		max = 8
+	}
+	r := []rune(p)
+	if len(r) <= max {
+		return p
+	}
+	keep := max - 1 // room for the leading ellipsis
+	start := len(r) - keep
+	for start < len(r) && r[start-1] != '\\' && r[start-1] != '/' {
+		start++
+	}
+	if start >= len(r) {
+		start = len(r) - keep
+	}
+	return "…" + string(r[start:])
+}
+
+// displayPath makes a path relative to the project root when possible and
+// shortens it to max characters (0 = default 64).
+func displayPath(root, p string) string {
+	if root != "" {
+		if rel, err := filepath.Rel(root, p); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+			p = rel
+		}
+	}
+	return shortenPath(p, 64)
+}
+
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.2f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
+}
+
+func fileInfoString(path string) string {
+	if st, err := os.Stat(path); err == nil && !st.IsDir() {
+		return humanBytes(st.Size())
+	}
+	return "missing"
+}
+
+func makensisVersion(path string) string {
+	out, err := exec.Command(path, "/VERSION").Output()
+	if err != nil {
+		return "unknown"
+	}
+	v := strings.TrimSpace(string(out))
+	if i := strings.LastIndexAny(v, "\r\n"); i >= 0 {
+		v = strings.TrimSpace(v[i+1:])
+	}
+	return v
+}
+
+func quoteCommandArg(s string, root string) string {
+	s = displayPath(root, s)
+	if strings.ContainsAny(s, " \t") {
+		return `"` + s + `"`
+	}
+	return s
 }
 
 func cmdBuild(args []string) error {
@@ -980,33 +1326,89 @@ func cmdBuild(args []string) error {
 	uiHostOverride := fs.String("ui-host", "", "optional path to a prebuilt cronaz-ui.exe")
 	keepNSI := fs.Bool("keep-nsi", false, "keep the generated .nsi file in the output directory")
 	keepUI := fs.Bool("keep-ui", false, "keep the rendered ui/ folder in the output directory (HTML preview)")
+	verbose := fs.Bool("verbose", false, "print every build step, command and file")
+	quiet := fs.Bool("quiet", false, "print only the final result and errors")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
-	logo.Print(os.Stdout)
+	if *verbose && *quiet {
+		return errors.New("--verbose and --quiet cannot be used together")
+	}
+	level := logNormal
+	if *verbose {
+		level = logVerbose
+	} else if *quiet {
+		level = logQuiet
+	}
+	log := newBuildLog(level)
 
 	t0 := time.Now()
+	if level >= logNormal {
+		logo.Print(os.Stdout)
+	}
+	log.info("build started (mode=%s)", func() string {
+		if *verbose {
+			return "verbose"
+		}
+		if *quiet {
+			return "quiet"
+		}
+		return "normal"
+	}())
+
 	absConfig, err := filepath.Abs(*configPath)
 	if err != nil {
 		return fmt.Errorf("invalid config path: %w", err)
 	}
 	rootDir := filepath.Dir(absConfig)
+	log.info("config: %s", displayPath("", absConfig))
 
 	cfg, err := loadAndValidateConfig(absConfig, rootDir)
 	if err != nil {
+		log.errorf("validation: FAILED")
 		return err
+	}
+	log.info("validation: OK (app=%s %s, ui.mode=%s, install.mode=%s)", cfg.App.Name, cfg.App.Version, cfg.UI.Mode, cfg.Install.Mode)
+	log.detail("app.id=%s publisher=%s pages.dir=%s", cfg.App.ID, cfg.App.Publisher, displayPath(rootDir, resolveRel(rootDir, cfg.Pages.Dir)))
+	if cfg.Requirements != nil {
+		log.detail("requirements: mode=%s minWindows=%s arch=%v minRamMb=%d minDiskMb=%d", cfg.Requirements.Mode, cfg.Requirements.MinWindows, cfg.Requirements.Arch, cfg.Requirements.MinRamMb, cfg.Requirements.MinDiskMb)
 	}
 
 	makensisPath, err := findMakensis(*makensisOverride)
 	if err != nil {
 		return err
 	}
+	mkVersion := makensisVersion(makensisPath)
+	log.info("makensis: %s (%s)", displayPath("", makensisPath), mkVersion)
 
 	payloadDir := resolveRel(rootDir, cfg.Payload.From)
 	payloadItems, verifyFiles, payloadSizeKB, err := collectPayloadItems(payloadDir)
 	if err != nil {
 		return err
+	}
+	var payloadBytes int64
+	for _, it := range payloadItems {
+		payloadBytes += it.SizeBytes
+	}
+	log.info("payload: %s (%d files, %s)", displayPath(rootDir, payloadDir), len(verifyFiles), humanBytes(payloadBytes))
+	for _, it := range payloadItems {
+		kind := "file"
+		if it.IsDir {
+			kind = "dir"
+		}
+		log.detail("payload[%d/%d]: %s (%s, %s)", it.Index, it.Total, it.Name, kind, humanBytes(it.SizeBytes))
+	}
+	if cfg.Branding.Logo != "" {
+		logoSrc := resolveRel(rootDir, cfg.Branding.Logo)
+		log.info("logo: %s (%s)", displayPath(rootDir, logoSrc), fileInfoString(logoSrc))
+	} else {
+		log.info("logo: (none)")
+	}
+	if cfg.Branding.Icon != "" {
+		iconSrc := resolveRel(rootDir, cfg.Branding.Icon)
+		log.info("icon: %s (%s)", displayPath(rootDir, iconSrc), fileInfoString(iconSrc))
+	} else {
+		log.info("icon: (none)")
 	}
 
 	outDir := resolveRel(rootDir, cfg.BuildDist.Dir)
@@ -1029,8 +1431,16 @@ func cmdBuild(args []string) error {
 		uiMode = "full"
 	}
 
+	log.info("pages: %s (%d pages, extension %s)", displayPath(rootDir, resolveRel(rootDir, cfg.Pages.Dir)), len(cfg.Pages.Order), pageFileExt)
+	if cfg.Requirements != nil && cfg.Requirements.Pages != "" {
+		log.info("requirements page: %s (%s)", displayPath(rootDir, resolveRel(rootDir, cfg.Requirements.Pages)), fileInfoString(resolveRel(rootDir, cfg.Requirements.Pages)))
+	}
+	log.detail("output dir: %s", displayPath(rootDir, outDir))
+
 	var uiDir, uiHostExe string
 	pageCount := 0
+	htmlPages := 0
+	var htmlBytes int64
 	if uiMode == "full" {
 		if *keepUI {
 			uiDir = filepath.Join(outDir, "ui")
@@ -1039,15 +1449,52 @@ func cmdBuild(args []string) error {
 			uiDir = filepath.Join(tmpDir, "ui")
 		}
 
+		log.info("staging UI: rendering pages into %s", displayPath(rootDir, uiDir))
 		var err error
 		pageCount, err = stageUIPages(cfg, rootDir, uiDir)
 		if err != nil {
 			return err
 		}
 
-		uiHostExe, err = resolveOrBuildUIHost(*uiHostOverride, tmpDir)
+		pageIDs := append([]string(nil), cfg.Pages.Order...)
+		if cfg.Requirements != nil && cfg.Requirements.Pages != "" {
+			pageIDs = append(pageIDs, "requirements")
+		}
+		for _, id := range pageIDs {
+			p := filepath.Join(uiDir, "pages", id+".html")
+			htmlPages++
+			if st, err := os.Stat(p); err == nil {
+				htmlBytes += st.Size()
+				log.detail("page: pages/%s.html (%s)", id, humanBytes(st.Size()))
+			}
+		}
+		manifestPath := filepath.Join(uiDir, "manifest.json")
+		bridgePath := filepath.Join(uiDir, "cronaz-bridge.js")
+		log.info("generated: %d HTML pages (%s)", htmlPages, humanBytes(htmlBytes))
+		log.info("manifest: %s (%s)", displayPath(rootDir, manifestPath), fileInfoString(manifestPath))
+		log.info("bridge: %s (%s)", displayPath(rootDir, bridgePath), fileInfoString(bridgePath))
+		if cfg.Branding.Logo != "" {
+			logoSrc := resolveRel(rootDir, cfg.Branding.Logo)
+			ext := strings.ToLower(filepath.Ext(logoSrc))
+			if ext == "" {
+				ext = ".svg"
+			}
+			copiedLogo := filepath.Join(uiDir, "assets", "logo"+ext)
+			log.detail("asset: assets/logo%s (%s)", ext, fileInfoString(copiedLogo))
+		}
+		if cfg.Requirements != nil {
+			log.info("requirements.ini: generated at install time by NSIS check (mode=%s)", cfg.Requirements.Mode)
+			log.detail("requirements.ini path: $PLUGINSDIR\\requirements.ini (section [cronaz])")
+		}
+
+		uiHostExe, err = resolveOrBuildUIHost(*uiHostOverride, tmpDir, log)
 		if err != nil {
 			return err
+		}
+		if *uiHostOverride != "" {
+			log.info("WebView2 host: %s (%s, prebuilt)", displayPath(rootDir, uiHostExe), fileInfoString(uiHostExe))
+		} else {
+			log.info("WebView2 host: %s (%s)", displayPath(rootDir, uiHostExe), fileInfoString(uiHostExe))
 		}
 	}
 
@@ -1122,6 +1569,33 @@ func cmdBuild(args []string) error {
 		StartMenuShortcut: nsisFlag(startMenuShortcut),
 	}
 
+	if cfg.Requirements != nil {
+		r := cfg.Requirements
+		data.HasRequirements = true
+		data.ReqMode = r.Mode
+		if r.MinWindows != "" {
+			maj, min, build, _ := parseMinWindows(r.MinWindows)
+			data.ReqCheckWindows = true
+			data.ReqMinWindows = r.MinWindows
+			data.ReqWinMajor = maj
+			data.ReqWinMinor = min
+			data.ReqWinBuild = build
+		}
+		if len(r.Arch) > 0 {
+			data.ReqCheckArch = true
+			data.ReqArchList = append([]string(nil), r.Arch...)
+			data.ReqArchDisplay = strings.Join(r.Arch, ", ")
+		}
+		if r.MinRamMb > 0 {
+			data.ReqCheckRam = true
+			data.ReqMinRamMb = r.MinRamMb
+		}
+		if r.MinDiskMb > 0 {
+			data.ReqCheckDisk = true
+			data.ReqMinDiskMb = r.MinDiskMb
+		}
+	}
+
 	var buf bytes.Buffer
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 
@@ -1143,29 +1617,62 @@ func cmdBuild(args []string) error {
 	if err := os.WriteFile(nsiPath, buf.Bytes(), 0o644); err != nil {
 		return fmt.Errorf("failed to write .nsi script: %w", err)
 	}
+	log.info("NSIS script: %s (%s)", displayPath(rootDir, nsiPath), fileInfoString(nsiPath))
+	if uiMode == "full" {
+		log.info("embedding: %d HTML pages + UI assets into installer", htmlPages)
+		log.info("embedding: WebView2 host into installer (%s)", fileInfoString(uiHostExe))
+	}
 
-	fmt.Printf("cronaz: config=%s\n", absConfig)
-	fmt.Printf("cronaz: pages=%s (%d pages %s)\n", resolveRel(rootDir, cfg.Pages.Dir), pageCount, pageFileExt)
-	fmt.Printf("cronaz: payload=%s (%d items)\n", payloadDir, len(payloadItems))
-	fmt.Printf("cronaz: ui-host=%s\n", uiHostExe)
-	fmt.Printf("cronaz: makensis=%s\n", makensisPath)
-	fmt.Printf("cronaz: building %s...\n", outFile)
+	nsisVerbosity := "/V2"
+	if level == logQuiet {
+		nsisVerbosity = "/V1"
+	} else if level >= logVerbose {
+		nsisVerbosity = "/V3"
+	}
+	quoted := []string{nsisVerbosity, quoteCommandArg(nsiPath, rootDir)}
+	log.info("makensis command: %s %s", quoteCommandArg(makensisPath, rootDir), strings.Join(quoted, " "))
 
-	cmd := exec.Command(makensisPath, "/V2", nsiPath)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
+	exeArgs := append([]string{nsisVerbosity}, nsiPath)
+	cmd := exec.Command(makensisPath, exeArgs...)
+	var outBuf, errBuf bytes.Buffer
+	if level >= logVerbose {
+		cmd.Stdout = io.MultiWriter(os.Stdout, &outBuf)
+		cmd.Stderr = io.MultiWriter(os.Stderr, &errBuf)
+	} else {
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+	}
+	compileStart := time.Now()
+	err = cmd.Run()
+	compileDur := time.Since(compileStart)
+	if err != nil {
+		if level < logVerbose {
+			if outBuf.Len() > 0 {
+				fmt.Fprint(os.Stderr, outBuf.String())
+			}
+			if errBuf.Len() > 0 {
+				fmt.Fprint(os.Stderr, errBuf.String())
+			}
+		}
+		log.errorf("NSIS compile: FAILED after %s", compileDur.Round(time.Millisecond))
 		return fmt.Errorf("makensis failed: %w", err)
 	}
+	log.info("NSIS compile: OK in %s", compileDur.Round(time.Millisecond))
 
 	st, err := os.Stat(outFile)
 	if err != nil {
 		return fmt.Errorf("output file not found %s: %w", outFile, err)
 	}
 
-	fmt.Printf("cronaz: done (%s, %d B, %s)\n", outFile, st.Size(), time.Since(t0).Round(time.Millisecond))
+	elapsed := time.Since(t0).Round(time.Millisecond)
+	if level == logQuiet {
+		fmt.Fprintf(os.Stdout, "cronaz: %s (%s, %d bytes) in %s\n", displayPath(rootDir, outFile), humanBytes(st.Size()), st.Size(), elapsed)
+	} else {
+		log.info("installer: %s (%s, %d bytes)", displayPath(rootDir, outFile), humanBytes(st.Size()), st.Size())
+		log.info("build time: %s", elapsed)
+	}
 	if *keepUI {
-		fmt.Printf("cronaz: HTML pages preview saved to %s\n", filepath.Join(uiDir, "pages", cfg.Pages.Order[0]+".html"))
+		log.info("HTML pages preview saved to %s", displayPath(rootDir, filepath.Join(uiDir, "pages", cfg.Pages.Order[0]+".html")))
 	}
 	return nil
 }
@@ -1219,7 +1726,7 @@ func cmdInstall(args []string) error {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	uiHost, err := resolveOrBuildUIHost("", tmpDir)
+	uiHost, err := resolveOrBuildUIHost("", tmpDir, newBuildLog(logNormal))
 	if err != nil {
 		return err
 	}
@@ -1577,7 +2084,7 @@ func pickIconFileName(payloadDir string) string {
 	return "app-icon-2.ico"
 }
 
-func resolveOrBuildUIHost(override, tmpDir string) (string, error) {
+func resolveOrBuildUIHost(override, tmpDir string, log *buildLog) (string, error) {
 	if override != "" {
 		if _, err := os.Stat(override); err != nil {
 			return "", fmt.Errorf("specified --ui-host does not exist: %s", override)
@@ -1596,15 +2103,25 @@ func resolveOrBuildUIHost(override, tmpDir string) (string, error) {
 	if repoRoot != "" {
 		if _, err := os.Stat(filepath.Join(repoRoot, "cmd", "cronaz-ui", "main.go")); err == nil {
 			out := filepath.Join(tmpDir, "cronaz-ui.exe")
-			fmt.Println("cronaz: building WebView2 host (cronaz-ui.exe)...")
+			log.info("building WebView2 host (cronaz-ui.exe)...")
+			log.detail("go build -mod=readonly -ldflags=\"-H=windowsgui -s -w\" -o %s ./cmd/cronaz-ui (in %s)", displayPath(repoRoot, out), displayPath("", repoRoot))
 			cmd := exec.Command("go", "build", "-mod=readonly", "-ldflags=-H=windowsgui -s -w", "-o", out, "./cmd/cronaz-ui")
 			cmd.Dir = repoRoot
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=windows")
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-			if err := cmd.Run(); err != nil {
+			var buf bytes.Buffer
+			cmd.Stdout = &buf
+			cmd.Stderr = &buf
+			buildStart := time.Now()
+			err := cmd.Run()
+			buildDur := time.Since(buildStart)
+			if err != nil {
+				if buf.Len() > 0 {
+					fmt.Fprint(log.err, buf.String())
+				}
+				log.errorf("WebView2 host build: FAILED after %s", buildDur.Round(time.Millisecond))
 				return "", fmt.Errorf("failed to build cronaz-ui.exe: %w", err)
 			}
+			log.info("WebView2 host build: OK in %s", buildDur.Round(time.Millisecond))
 			return out, nil
 		}
 	}
@@ -1729,6 +2246,16 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 			RunApp: runApp,
 		},
 	}
+	if cfg.Requirements != nil {
+		manifest.Requirements = &manifestRequirements{
+			Page:       "pages/requirements.html",
+			Mode:       cfg.Requirements.Mode,
+			MinWindows: cfg.Requirements.MinWindows,
+			Arch:       cfg.Requirements.Arch,
+			MinRamMb:   cfg.Requirements.MinRamMb,
+			MinDiskMb:  cfg.Requirements.MinDiskMb,
+		}
+	}
 
 	pagesSrcDir := resolveRel(rootDir, cfg.Pages.Dir)
 	for _, id := range cfg.Pages.Order {
@@ -1785,6 +2312,37 @@ func stageUIPages(cfg Config, rootDir, uiDir string) (int, error) {
 
 		rendered := renderHTML(string(raw), vars)
 		dstPath := filepath.Join(pagesOutDir, id+".html")
+		if err := os.WriteFile(dstPath, []byte(rendered), 0o644); err != nil {
+			return 0, fmt.Errorf("failed to write page %s: %w", dstPath, err)
+		}
+	}
+
+	if cfg.Requirements != nil && cfg.Requirements.Pages != "" {
+		srcPath := resolveRel(rootDir, cfg.Requirements.Pages)
+		raw, err := os.ReadFile(srcPath)
+		if err != nil {
+			return 0, fmt.Errorf("cannot read requirements page %s: %w", srcPath, err)
+		}
+		vars := map[string]string{
+			"app.id":             html.EscapeString(cfg.App.ID),
+			"app.name":           html.EscapeString(cfg.App.Name),
+			"app.version":        html.EscapeString(cfg.App.Version),
+			"app.publisher":      html.EscapeString(cfg.App.Publisher),
+			"app.publisherUrl":   html.EscapeString(cfg.App.PublisherURL),
+			"app.tagline":        html.EscapeString(cfg.App.Tagline),
+			"branding.logo":      html.EscapeString(logoRel),
+			"install.defaultDir": html.EscapeString(displayDefaultDir),
+			"install.mode":       html.EscapeString(cfg.Install.Mode),
+			"license.text":       html.EscapeString(licenseText),
+			"license.mustScroll": fmt.Sprintf("%t", mustScroll),
+			"privacy.text":       html.EscapeString(privacyText),
+			"finish.runApp":      fmt.Sprintf("%t", runApp),
+			"page.id":            "requirements",
+			"page.index":         "0",
+			"page.total":         fmt.Sprintf("%d", total),
+		}
+		rendered := renderHTML(string(raw), vars)
+		dstPath := filepath.Join(pagesOutDir, "requirements.html")
 		if err := os.WriteFile(dstPath, []byte(rendered), 0o644); err != nil {
 			return 0, fmt.Errorf("failed to write page %s: %w", dstPath, err)
 		}
@@ -1878,6 +2436,21 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	if cfg.BuildDist.Filename == "" {
 		cfg.BuildDist.Filename = "${name}-Setup-${version}.exe"
 	}
+	if cfg.Requirements != nil {
+		r := cfg.Requirements
+		if strings.TrimSpace(r.Mode) == "" {
+			r.Mode = "warn"
+		}
+		r.MinWindows = strings.TrimSpace(r.MinWindows)
+		cleanArch := r.Arch[:0]
+		for _, a := range r.Arch {
+			a = strings.ToLower(strings.TrimSpace(a))
+			if a != "" {
+				cleanArch = append(cleanArch, a)
+			}
+		}
+		r.Arch = cleanArch
+	}
 
 	var errs []string
 	if strings.TrimSpace(cfg.App.ID) == "" {
@@ -1894,6 +2467,39 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	}
 	if cfg.UI.Mode != "full" && cfg.UI.Mode != "quick" && cfg.UI.Mode != "wizard" {
 		errs = append(errs, "ui.mode must be 'full', 'quick' or 'wizard'")
+	}
+	if cfg.Requirements != nil {
+		r := cfg.Requirements
+		if r.Mode != "warn" && r.Mode != "block" {
+			errs = append(errs, "requirements.mode must be 'warn' or 'block'")
+		}
+		if r.MinWindows != "" {
+			if _, _, _, ok := parseMinWindows(r.MinWindows); !ok {
+				errs = append(errs, "requirements.minWindows must be one of: 7, 8, 8.1, 10, 11")
+			}
+		}
+		for _, a := range r.Arch {
+			switch a {
+			case "x86", "x64", "arm64", "arm":
+			default:
+				errs = append(errs, fmt.Sprintf("requirements.arch contains unsupported value %q (allowed: x86, x64, arm64, arm)", a))
+			}
+		}
+		if r.MinRamMb < 0 {
+			errs = append(errs, "requirements.minRamMb cannot be negative")
+		}
+		if r.MinDiskMb < 0 {
+			errs = append(errs, "requirements.minDiskMb cannot be negative")
+		}
+		if r.Pages != "" {
+			if !strings.HasSuffix(strings.ToLower(r.Pages), pageFileExt) {
+				errs = append(errs, fmt.Sprintf("requirements.pages must use the %s extension: %s", pageFileExt, r.Pages))
+			} else if st, err := os.Stat(resolveRel(rootDir, r.Pages)); err != nil || st.IsDir() {
+				errs = append(errs, fmt.Sprintf("requirements.pages does not exist: %s", resolveRel(rootDir, r.Pages)))
+			}
+		} else if cfg.UI.Mode == "full" {
+			errs = append(errs, "requirements.pages is required when ui.mode is 'full'")
+		}
 	}
 	if strings.TrimSpace(cfg.Payload.From) == "" {
 		errs = append(errs, "payload.from is required")
@@ -1980,6 +2586,25 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// parseMinWindows maps the requirements.minWindows value to the minimum
+// major.minor.build numbers compared in NSIS (Windows 10 build 10240,
+// Windows 11 build 22000).
+func parseMinWindows(v string) (major, minor, build int, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "7":
+		return 6, 1, 0, true
+	case "8":
+		return 6, 2, 0, true
+	case "8.1":
+		return 6, 3, 0, true
+	case "10":
+		return 10, 0, 10240, true
+	case "11":
+		return 10, 0, 22000, true
+	}
+	return 0, 0, 0, false
 }
 
 func findMakensis(override string) (string, error) {

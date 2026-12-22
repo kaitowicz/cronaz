@@ -11,6 +11,7 @@ Docelowo robi to samo co [Paindabear/painda-wizard](https://github.com/Paindabea
 - instalacja do wybranego folderu, skróty w menu Start i na pulpicie
 - wpis w Panelu sterowania i deinstalator
 - sprawdzanie, czy aplikacja już działa
+- sprawdzanie wymagań sprzętowych z configu (`requirements`: Windows, architektura, RAM, wolne miejsce na dysku) z ostrzeżeniem na własnej stronie HTML — opis w [docs/architektura.md](docs/architektura.md), sekcja 3b
 - tryb cichy `/S` i `/D=ŚCIEŻKA`
 - podpisywanie kodu
 

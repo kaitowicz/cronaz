@@ -129,6 +129,45 @@ HTML może wywoływać akcje deklaratywnie przez atrybut `data-cronaz-action="..
 | `launch` / `window.cronaz.launch()` | Uruchomienie zainstalowanej aplikacji (sterowane przez `pages.finish.runApp`) |
 | `window.cronaz.setOption(key, value)` | Zapis opcji (np. `desktopShortcut`, `startMenuShortcut`, `installPath`) |
 | `window.cronaz.onProgress(cb)` | Subskrypcja postępu `{ percent, phase, message }` na `progress.html` |
+| `continue` / `window.cronaz.continueInstall()` | Wyjście ze strony wymagań do pierwszego kroku kreatora — działa tylko w trybie `warn` (w `block` jest ignorowane) |
+| `window.cronaz.getRequirements()` | Lista wyników sprawdzenia wymagań: `[{ key, required, actual, ok }]` |
+| `window.cronaz.onRequirements(cb)` | Subskrypcja wyników sprawdzenia wymagań (wywołuje `cb(list)` po ich odebraniu) |
+| `window.cronaz.getRequirementsMode()` | Tryb wymagań: `warn` lub `block` |
+
+---
+
+## 3b. Wymagania systemowe (`requirements`)
+
+Opcjonalna sekcja `requirements` w `cronaz.json`. Gdy jej nie ma, instalator nie sprawdza niczego. Sprawdzenie wykonuje NSIS (`.onInit`) **przed pierwszą stroną kreatora**, przy pomocy wbudowanego pluginu `System` (bez dodatkowych wtyczek):
+
+```json
+"requirements": {
+  "pages": "installer/pages/requirements.html.cronaz",
+  "mode": "warn",
+  "minWindows": "10",
+  "arch": ["x64"],
+  "minRamMb": 4096,
+  "minDiskMb": 500
+}
+```
+
+| Pole | Typ | Znaczenie |
+|---|---|---|
+| `pages` | string | Ścieżka (względem folderu configu) do strony `*.html.cronaz` pokazywanej przy niespełnionych wymaganiach. Wymagane, gdy `ui.mode` to `full` (WebView2); w `quick`/`wizard` nie jest potrzebne. |
+| `mode` | `"warn"` / `"block"` | `warn` (domyślne): ostrzega i daje przycisk „instaluj mimo to”. `block`: blokuje instalację — jedyne wyjście to anuluj/zamknij. |
+| `minWindows` | string | Minimalna wersja Windows: `"7"`, `"8"`, `"8.1"`, `"10"` lub `"11"` (sprawdzane przez `ntdll!RtlGetVersion`: major.minor.build, Win10 = build 10240, Win11 = 22000). |
+| `arch` | string[] | Dozwolone architektury: `x86`, `x64`, `arm64`, `arm`. Odczyt z `PROCESSOR_ARCHITEW6432` / `PROCESSOR_ARCHITECTURE`. |
+| `minRamMb` | number | Minimalna pamięć RAM w MB (`GlobalMemoryStatusEx`, całkowita pamięć fizyczna). |
+| `minDiskMb` | number | Minimalne wolne miejsce na dysku w MB **na dysku docelowej ścieżki instalacji** (`$INSTDIR`; `GetDiskFreeSpaceExW`). |
+
+Wszystkie pola sprawdzeń są opcjonalne — pominięte pole nie jest sprawdzane. Wyniki trafiają do `requirements.ini` w `$PLUGINSDIR` (sekcja `[cronaz]`, klucze `mode`, `failed` oraz dla każdego sprawdzenia `<klucz>.required`, `<klucz>.actual`, `<klucz>.ok`) i dalej do mostka:
+
+- **`ui.mode: full`**: przy spełnionych wymaganiach kreator startuje normalnie od `welcome`. Przy niespełnionych host WebView2 otwiera stronę z `requirements.pages` (id `requirements`, renderowaną tak samo jak strony z `pages.order`). Strona dostaje listę przez `window.cronaz.getRequirements()` / `onRequirements(cb)`; akcje `cancel`/`close` zamykają instalator, a `continue` (przycisk „instaluj mimo to”) przechodzi do `welcome` tylko w trybie `warn`. W trybie `block` akcja `continue` jest ignorowana przez mostek i hosta. Gdy WebView2 nie zadziała i włączy się fallback `nsDialogs`, instalator pokazuje zwykłe okno komunikatu.
+- **`ui.mode: quick`**: bez okna kreatora — `warn` pokazuje zwykłe okno pytania (Tak = kontynuuj, Nie = przerwij), `block` pokazuje komunikat i kończy instalator.
+- **`ui.mode: wizard`**: jak `quick` (brak WebView2/HTML) — zwykłe okno pytania lub komunikatu w `.onInit`.
+- **`/S` (tryb cichy)**: sprawdzanie jest pomijane, tak jak całe UI.
+
+W podglądzie HTML (zwykła przeglądarka, bez hosta) mostek generuje przykładową listę z `manifest.requirements` (wszystkie pozycje `ok: false`), żeby dało się obejrzeć stronę `requirements.html`.
 
 W docelowym pluginie `cronazui.dll` mostek wysyła wiadomości przez `window.chrome.webview.postMessage({ type, payload })`, a plugin przekłada je na operacje NSIS (`$INSTDIR`, dialog folderu, uruchomienie sekcji instalacji, `ExecShell`). W przeglądarce (bez WebView2 hosta) `cronaz-bridge.js` automatycznie uruchamia lekki *preview shim*, który pozwala przejść cały przepływ stron, testować `mustScroll` oraz symulować postęp instalacji.
 
@@ -179,7 +218,7 @@ cronaz/
 │       ├── cronaz.json       # Przykładowy config (wskazuje installer/pages)
 │       ├── installer/
 │       │   ├── assets/       # Teksty licencji i prywatności
-│       │   └── pages/        # welcome/license/privacy/options/progress/finish.html.cronaz
+│   │   └── pages/        # welcome/license/privacy/options/progress/finish/requirements.html.cronaz
 │       └── payload/          # Przykładowe pliki do spakowania
 ├── tools/
 │   └── nsis/                 # Przenośny NSIS 3.11 (ignorowany przez git)
