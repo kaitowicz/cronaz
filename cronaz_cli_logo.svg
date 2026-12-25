@@ -1,125 +1,31 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<svg
-   version="1.1"
-   width="840.28717"
-   height="161.43896"
-   viewBox="0 0 840.28717 161.43896"
-   xml:space="preserve"
-   id="svg20"
-   sodipodi:docname="pobrane.svg"
-   inkscape:export-filename="..\Desktop\repo\cronaz\cronaz_cli_logo.svg"
-   inkscape:export-xdpi="96"
-   inkscape:export-ydpi="96"
-   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
-   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
-   xmlns="http://www.w3.org/2000/svg"
-   xmlns:svg="http://www.w3.org/2000/svg"><sodipodi:namedview
-   id="namedview20"
-   pagecolor="#ffffff"
-   bordercolor="#000000"
-   borderopacity="0.25"
-   inkscape:showpageshadow="2"
-   inkscape:pageopacity="0.0"
-   inkscape:pagecheckerboard="0"
-   inkscape:deskcolor="#d1d1d1"><inkscape:page
-     x="0"
-     y="0"
-     width="840.28717"
-     height="161.43896"
-     id="page2"
-     margin="0"
-     bleed="0" /></sodipodi:namedview>
-<desc
-   id="desc1">Created with Fabric.js 6.7.1</desc>
-<defs
-   id="defs1" />
-
-<g
-   transform="matrix(1.8132,0,0,1.8132,386.90926,101.91157)"
-   id="iText_textPair_edabc7b3-0636-47fe-b53c-9039a6358dca">
-		<text
-   xml:space="preserve"
-   font-family="Brandmark-Professional-Stencil"
-   font-size="100px"
-   font-style="normal"
-   font-weight="400"
-   style="white-space:pre;opacity:1;fill:#ffffff;fill-opacity:0;fill-rule:nonzero;stroke:none;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0"
-   id="text1"><tspan
-     x="-219"
-     y="31.414"
-     id="tspan1">CRNAZ</tspan></text>
-</g>
-<g
-   transform="matrix(1.8132,0,0,1.8132,380.92036,64.646871)"
-   id="glyphGroup_textPair_edabc7b3-0636-47fe-b53c-9039a6358dca"
-   style="fill:#ff00ff">
-<g
-   id="g20"
-   style="fill:#ff00ff">
-		<g
-   transform="matrix(1.3889,0,0,1.3889,-180.4494,-0.0503)"
-   id="g3"
-   style="fill:#ff00ff">
-<g
-   id="g2"
-   style="fill:#ff00ff">
-		<g
-   id="g1"
-   style="fill:#ff00ff">
-
-</g>
-</g>
-</g>
-		
-		<g
-   transform="matrix(1.3889,0,0,1.3889,-35.5846,0.05)"
-   id="g10"
-   style="fill:#000000">
-<g
-   id="g9"
-   style="fill:#000000">
-		<g
-   transform="translate(-6.0592)"
-   id="g7"
-   style="fill:#000000">
-<path
-   style="opacity:1;fill:#000000;fill-rule:nonzero;stroke:none;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0"
-   transform="translate(-93.9408,-100)"
-   d="m 85.3715,99.8557 c 0,11.7373 9.2168,23.4746 22.8984,25.0586 -2.1602,0.5039 -4.4648,0.792 -6.8408,0.792 -15.5537,0 -27.2901,-11.0889 -27.2901,-25.8506 0,-14.5449 11.7364,-25.562 27.2901,-25.562 4.4648,0 8.6406,0.936 12.3135,2.5923 C 98.4047,75.446 85.516,87.1829 85.516,99.928 Z"
-   stroke-linecap="round"
-   id="path6" />
-</g>
-		<g
-   transform="translate(13.6812,0.1527)"
-   id="g8"
-   style="fill:#000000">
-<path
-   style="opacity:1;fill:#000000;fill-rule:nonzero;stroke:none;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0"
-   transform="translate(-113.6812,-100.1527)"
-   d="m 117.7748,85.6706 c 7.3447,4.7525 10.873,15.8414 5.4726,24.0503 -4.4648,6.7686 -13.6093,9.5049 -21.6738,6.1211 8.7119,0 15.8408,-7.2011 15.7686,-15.914 -0.0713,-8.6407 -7.2002,-15.7696 -15.8409,-15.7696 1.0801,-0.3598 9.1446,-3.0962 16.129,1.4405 z"
-   stroke-linecap="round"
-   id="path7" />
-</g>
-</g>
-</g>
-		<g
-   transform="matrix(1.3889,0,0,1.3889,42.1502,-0.0502)"
-   id="g13"
-   style="fill:#ff00ff">
-
-</g>
-		<g
-   transform="matrix(1.3889,0,0,1.3889,116.8008,-0.0502)"
-   id="g16"
-   style="fill:#ff00ff">
-
-</g>
-		<g
-   transform="matrix(1.3889,0,0,1.3889,186.5,-0.1004)"
-   id="g19"
-   style="fill:#ff00ff">
-
-</g>
-</g>
-</g>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg width="100%" height="100%" viewBox="0 0 167 130" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:affinity="https://www.affinity.studio/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linejoin:round;stroke-miterlimit:2;">
+    <g id="iText_textPair_edabc7b3-0636-47fe-b53c-9039a6358dca" transform="matrix(1.8132,0,0,1.8132,140.90926,101.91157)">
+        <g id="text1">
+            <g transform="matrix(1,0,0,1,-219,31.414)">
+                <text x="0px" y="0px" style="font-family:'ArialMT', 'Arial', sans-serif;font-size:100px;fill:white;fill-opacity:0;">CRNAZ</text>
+            </g>
+        </g>
+    </g>
+    <g id="glyphGroup_textPair_edabc7b3-0636-47fe-b53c-9039a6358dca" transform="matrix(1.8132,0,0,1.8132,134.92036,64.646871)">
+        <g id="g20">
+            <g id="g3">
+            </g>
+            <g id="g10" transform="matrix(1.3889,0,0,1.3889,-35.5846,0.05)">
+                <g id="g9">
+                    <g id="path6" transform="matrix(1,0,0,1,-100,-100)">
+                        <g id="g7">
+                            <path id="path61" affinity:id="path6" d="M85.371,99.856C85.371,111.593 94.588,123.33 108.27,124.914C106.11,125.418 103.805,125.706 101.429,125.706C85.875,125.706 74.139,114.617 74.139,99.856C74.139,85.311 85.875,74.294 101.429,74.294C105.894,74.294 110.07,75.23 113.743,76.886C98.405,75.446 85.516,87.183 85.516,99.928L85.371,99.856Z" style="fill-rule:nonzero;"/>
+                        </g>
+                    </g>
+                    <g id="path7" transform="matrix(1,0,0,1,-100,-100)">
+                        <g id="g8">
+                            <path id="path71" affinity:id="path7" d="M117.775,85.671C125.12,90.423 128.648,101.512 123.247,109.721C118.783,116.49 109.638,119.226 101.574,115.842C110.285,115.842 117.414,108.641 117.342,99.928C117.271,91.287 110.142,84.158 101.501,84.158C102.581,83.799 110.646,81.062 117.63,85.599L117.775,85.671Z" style="fill-rule:nonzero;"/>
+                        </g>
+                    </g>
+                </g>
+            </g>
+        </g>
+    </g>
 </svg>
