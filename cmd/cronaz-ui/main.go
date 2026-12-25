@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,6 +20,8 @@ import (
 	"unicode/utf16"
 
 	webview2 "github.com/jchv/go-webview2"
+	"github.com/jchv/go-webview2/webviewloader"
+	"golang.org/x/sys/windows"
 )
 
 type Manifest struct {
@@ -139,6 +142,21 @@ func main() {
 	reqChecks, reqFailed := readRequirements(filepath.Join(absIPC, "requirements.ini"), &reqMode)
 	onRequirements := reqFailed && manifest.Requirements != nil && manifest.Requirements.Page != ""
 
+	runtimeVersion, err := webviewloader.GetInstalledVersion()
+	if err != nil {
+		log.Printf("WebView2 runtime check failed: %v", err)
+		if err := writeINI(filepath.Join(absIPC, "cmd.ini"), map[string]string{"action": "fallback"}); err != nil {
+			log.Printf("cannot request installer fallback: %v", err)
+		}
+		os.Exit(3)
+	}
+	if runtimeVersion == "" {
+		if err := writeINI(filepath.Join(absIPC, "cmd.ini"), map[string]string{"action": "fallback"}); err != nil {
+			log.Printf("cannot request installer fallback: %v", err)
+		}
+		os.Exit(3)
+	}
+
 	stateINI := readINI(filepath.Join(absIPC, "state.ini"))
 	defaultDir := manifest.Install.DefaultDir
 	if *dirFlag != "" {
@@ -155,9 +173,11 @@ func main() {
 	_ = os.MkdirAll(dataPath, 0o755)
 
 	title := fmt.Sprintf("%s %s — Instalator", manifest.App.Name, manifest.App.Version)
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	foregroundWindow, _, _ := user32.NewProc("GetForegroundWindow").Call()
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		Debug:     false,
-		AutoFocus: true,
+		AutoFocus: false,
 		DataPath:  dataPath,
 		WindowOptions: webview2.WindowOptions{
 			Title:  title,
@@ -166,6 +186,7 @@ func main() {
 			Center: true,
 		},
 	})
+	restoreForegroundWindow(foregroundWindow)
 	if w == nil {
 		_ = writeINI(filepath.Join(absIPC, "cmd.ini"), map[string]string{"action": "fallback"})
 		os.Exit(3)
@@ -210,6 +231,16 @@ func main() {
 	w.Run()
 
 	host.shutdown()
+}
+
+func restoreForegroundWindow(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	result, _, _ := windows.NewLazySystemDLL("user32.dll").NewProc("SetForegroundWindow").Call(hwnd)
+	if result == 0 {
+		log.Printf("could not restore the foreground window after creating the WebView2 window")
+	}
 }
 
 func (h *AppHost) handleMessage(raw string) {

@@ -2,7 +2,12 @@
 
 package logo
 
-import "golang.org/x/sys/windows"
+import (
+	"io"
+	"os"
+
+	"golang.org/x/sys/windows"
+)
 
 // enableVirtualTerminal włącza interpretację sekwencji ANSI w konsoli Windows.
 func enableVirtualTerminal() error {
@@ -15,4 +20,13 @@ func enableVirtualTerminal() error {
 		return err
 	}
 	return windows.SetConsoleMode(h, mode|windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+}
+
+func isTerminalOutput(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	var mode uint32
+	return windows.GetConsoleMode(windows.Handle(f.Fd()), &mode) == nil
 }

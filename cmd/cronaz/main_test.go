@@ -191,9 +191,33 @@ func TestEncodePSCommand_UTF16(t *testing.T) {
 func TestScriptProcessCommands_EXE(t *testing.T) {
 	for _, exe := range []string{"app.exe", "tool.EXE", "noext", "archive.zip"} {
 		d, k := scriptProcessCommands(exe)
-		if d != "" || k != "" {
-			t.Errorf("%s: expected empty commands, got %q %q", exe, d, k)
+		if d == "" || k != "" {
+			t.Errorf("%s: expected detection only, got %q %q", exe, d, k)
+			continue
 		}
+		if decoded := decodePS(t, d); !strings.Contains(decoded, "Get-Process -Name") {
+			t.Errorf("%s: expected safe process-name detection, got %s", exe, decoded)
+		}
+	}
+}
+
+func TestScriptProcessCommands_EXESpecialCharacters(t *testing.T) {
+	d, _ := scriptProcessCommands("100%ready.exe")
+	if decoded := decodePS(t, d); !strings.Contains(decoded, "'100%ready'") {
+		t.Fatalf("process name should remain literal in encoded command, got %s", decoded)
+	}
+}
+
+func TestMakeInstallFiles(t *testing.T) {
+	files := makeInstallFiles([]string{"app.exe", `data\config.json`})
+	if len(files) != 3 {
+		t.Fatalf("got %d install files, want payload files and install log: %+v", len(files), files)
+	}
+	if files[1].Path != `data\config.json` || files[1].Dir != "data" || files[1].Name != "config.json" {
+		t.Fatalf("unexpected nested file mapping: %+v", files[1])
+	}
+	if files[2].Path != "install.log" || files[2].BackupDir != "0003" {
+		t.Fatalf("install log missing from transaction: %+v", files[2])
 	}
 }
 
@@ -1292,15 +1316,19 @@ func renderTemplate(t *testing.T, data templateData) string {
 
 func baseTemplateData() templateData {
 	return templateData{
-		AppID:             "com.test.app",
-		AppName:           "TestApp",
-		AppVersion:        "1.0.0",
-		Publisher:         "Pub",
-		Tagline:           "Tagline",
-		ExecutionLevel:    "user",
-		DefaultDir:        `$LOCALAPPDATA\Programs\com.test.app`,
-		PayloadItems:      []payloadItem{{AbsPath: `C:\payload\app.exe`, Name: "app.exe", Percent: 98, Index: 1, Total: 1, SizeBytes: 100, SleepMs: 55}},
-		VerifyFiles:       []string{"app.exe"},
+		AppID:          "com.test.app",
+		AppName:        "TestApp",
+		AppVersion:     "1.0.0",
+		Publisher:      "Pub",
+		Tagline:        "Tagline",
+		ExecutionLevel: "user",
+		DefaultDir:     `$LOCALAPPDATA\Programs\com.test.app`,
+		PayloadItems:   []payloadItem{{AbsPath: `C:\payload\app.exe`, Name: "app.exe", Percent: 98, Index: 1, Total: 1, SizeBytes: 100, SleepMs: 55}},
+		VerifyFiles:    []string{"app.exe"},
+		InstallFiles: []installFile{
+			{Path: "app.exe", Dir: "", Name: "app.exe", BackupDir: "0001"},
+			{Path: "install.log", Dir: "", Name: "install.log", BackupDir: "0002"},
+		},
 		ExeRelPath:        "app.exe",
 		ExeImageName:      "app.exe",
 		Executable:        "app.exe",
@@ -1404,6 +1432,8 @@ func TestTemplate_FullModeIPC(t *testing.T) {
 		"cronaz-ui.exe",
 		"PLUGINSDIR",
 		"fallback",
+		`-dir "$INSTDIR"`,
+		`"defaultDir" "$INSTDIR"`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("full mode missing %q", want)
@@ -1424,11 +1454,11 @@ func TestTemplate_PayloadItems(t *testing.T) {
 	if !strings.Contains(out, `File /r "C:\p\assets\*.*"`) {
 		t.Error("dir payload missing File /r directive")
 	}
-	if !strings.Contains(out, `SetOutPath "$INSTDIR\assets"`) {
-		t.Error("dir OutDir missing")
+	if !strings.Contains(out, `SetOutPath "$PLUGINSDIR\payload\assets"`) {
+		t.Error("staging dir OutDir missing")
 	}
-	if !strings.Contains(out, `SetOutPath "$INSTDIR"`) {
-		t.Error("root SetOutPath missing")
+	if !strings.Contains(out, `SetOutPath "$PLUGINSDIR\payload"`) {
+		t.Error("staging root missing")
 	}
 }
 
@@ -1492,20 +1522,23 @@ func TestTemplate_PSDetection(t *testing.T) {
 	}
 }
 
-func TestTemplate_TasklistFallback(t *testing.T) {
+func TestTemplate_NoTasklistFallback(t *testing.T) {
 	d := baseTemplateData()
 	d.ExeDetectPS = ""
 	d.ExeKillPS = ""
 	d.ExeImageName = "app.exe"
 	out := renderTemplate(t, d)
-	if !strings.Contains(out, "tasklist") {
-		t.Error("tasklist detection missing")
+	if strings.Contains(out, "tasklist") || strings.Contains(out, "cmd /c") {
+		t.Error("process detection must not pass the executable name through cmd.exe")
 	}
 	if !strings.Contains(out, `taskkill /IM "app.exe"`) {
 		t.Error("taskkill missing")
 	}
 	if !strings.Contains(out, "taskkill /F /IM") {
 		t.Error("force taskkill missing")
+	}
+	if strings.Contains(out, "kill_force_done:") || strings.Contains(out, "un_kill_force_done:") {
+		t.Error("force-kill labels must not fall through into unconditional force-kill commands")
 	}
 }
 
@@ -1545,6 +1578,15 @@ func TestTemplate_Rollback(t *testing.T) {
 	}
 	if !strings.Contains(out, "rolled back") {
 		t.Error("rollback message missing")
+	}
+	start := strings.Index(out, "extract_rollback:")
+	end := strings.Index(out[start:], "extract_end:")
+	rollback := out[start : start+end]
+	if strings.Contains(rollback, "RMDir /r \"$INSTDIR\"") {
+		t.Error("failed installation must not recursively remove the install directory")
+	}
+	if strings.Contains(rollback, "DeleteRegKey ${UNINSTALL_ROOT}") {
+		t.Error("failed extraction must not remove an existing uninstall registry entry")
 	}
 	if !strings.Contains(out, "SetErrorLevel 2") {
 		t.Error("errorlevel 2 missing")
@@ -1924,12 +1966,22 @@ func TestTemplate_RollbackUIErrorAndWorkdir(t *testing.T) {
 	if idx < 0 {
 		t.Fatal("rollback label missing")
 	}
-	rollback := out[idx:]
-	if !strings.Contains(rollback, "Installation failed: files could not be extracted") {
-		t.Error("rollback should report failure to the WebView2 progress page")
+	end := strings.Index(out[idx:], "extract_end:")
+	rollback := out[idx : idx+end]
+	if !strings.Contains(rollback, "Installation failed before any files were changed") {
+		t.Error("pre-commit failures should report that destination files were untouched")
+	}
+	if !strings.Contains(rollback, "rollback was incomplete") {
+		t.Error("incomplete rollback should be reported to the WebView2 progress page")
 	}
 	if !strings.Contains(rollback, `SetOutPath "$TEMP"`) {
-		t.Error("rollback must leave $INSTDIR before RMDir /r")
+		t.Error("rollback should leave the installation directory")
+	}
+	if strings.Contains(rollback, `RMDir /r "$INSTDIR"`) {
+		t.Error("rollback must never recursively delete the installation directory")
+	}
+	if !strings.Contains(rollback, "rollback incomplete") {
+		t.Error("rollback should report when restoration fails")
 	}
 	unIdx := strings.Index(out, `Section "Uninstall"`)
 	if unIdx < 0 {

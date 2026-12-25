@@ -156,6 +156,13 @@ type payloadItem struct {
 	SleepMs   int
 }
 
+type installFile struct {
+	Path      string
+	Dir       string
+	Name      string
+	BackupDir string
+}
+
 type templateData struct {
 	AppID             string
 	AppName           string
@@ -166,6 +173,7 @@ type templateData struct {
 	DefaultDir        string
 	PayloadItems      []payloadItem
 	VerifyFiles       []string
+	InstallFiles      []installFile
 	ExeRelPath        string
 	ExeImageName      string
 	InstallerIcon     string
@@ -233,6 +241,8 @@ Var OptStartMenuCheck
 Var OptStartMenu
 Var AppCancelled
 Var InstallFailed
+Var RollbackFailed
+Var FilesTouched
 Var LogHandle
 Var LogText
 {{if eq .UIMode "full"}}Var Action
@@ -256,8 +266,7 @@ Page custom CronazOptionsPage CronazOptionsPageLeave{{end}}
 ; NSIS file commands because this NSIS build has no NSIS_CONFIG_LOG.
 Function OpenLog
   StrCpy $LogHandle ""
-  CreateDirectory "$INSTDIR"
-  FileOpen $LogHandle "$INSTDIR\install.log" w
+  FileOpen $LogHandle "$PLUGINSDIR\install.log" w
   ${If} $LogHandle != ""
     FileWriteByte $LogHandle 255
     FileWriteByte $LogHandle 254
@@ -304,7 +313,6 @@ FunctionEnd
 ; result (mode, failed and per-check required/actual/ok) to requirements.ini
 ; so the WebView2 host can show it on the custom requirements page.
 Function CheckRequirements
-  InitPluginsDir
   Delete "$PLUGINSDIR\requirements.ini"
   WriteINIStr "$PLUGINSDIR\requirements.ini" "cronaz" "mode" "{{.ReqMode}}"
   StrCpy $ReqFailed "0"
@@ -439,6 +447,7 @@ Function .onInit
   StrCpy $Installed "0"
 {{end}}{{if eq .ExecutionLevel "admin"}}  SetShellVarContext all
 {{end}}
+  InitPluginsDir
   ${If} ${Silent}
     Return
   ${EndIf}
@@ -449,7 +458,6 @@ Function .onInit
     Quit
   ${EndIf}
 {{end}}{{end}}{{if eq .UIMode "full"}}
-  InitPluginsDir
   SetOutPath "$PLUGINSDIR\cronaz-ui"
   File /r "{{.UIDir}}\*.*"
 
@@ -572,14 +580,7 @@ Function AppIsRunning
   ${Else}
     Push "0"
   ${EndIf}
-{{else if .ExeImageName}}  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq {{.ExeImageName}}" /FO CSV /NH | findstr /I /C:"{{.ExeImageName}}"'
-  Pop $0
-  Pop $1
-  ${If} $1 != ""
-    Push "1"
-  ${Else}
-    Push "0"
-  ${EndIf}
+{{else if .ExeImageName}}  Push "0"
 {{else}}  Push "0"
 {{end}}FunctionEnd
 
@@ -596,7 +597,7 @@ Function KillRunningApp
     ${IfNot} ${Silent}
       MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "The application is currently running.$\r$\nDo you want to close it and continue?" IDNO kill_declined
     ${EndIf}
-{{if .ExeDetectPS}}    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -EncodedCommand {{.ExeKillPS}}'
+{{if .ExeKillPS}}    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -EncodedCommand {{.ExeKillPS}}'
     Sleep 400
 {{else}}    nsExec::ExecToLog 'taskkill /IM "{{.ExeImageName}}"'
     StrCpy $1 0
@@ -605,11 +606,10 @@ Function KillRunningApp
       Call AppIsRunning
       Pop $2
       ${If} $2 == "0"
-        Goto kill_force_done
+        Goto kill_app_end
       ${EndIf}
       IntOp $1 $1 + 1
     ${LoopUntil} $1 >= 10
-    kill_force_done:
     nsExec::ExecToLog 'taskkill /F /IM "{{.ExeImageName}}" /T'
     Sleep 400
 {{end}}    Goto kill_app_end
@@ -630,14 +630,7 @@ Function un.AppIsRunning
   ${Else}
     Push "0"
   ${EndIf}
-{{else if .ExeImageName}}  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq {{.ExeImageName}}" /FO CSV /NH | findstr /I /C:"{{.ExeImageName}}"'
-  Pop $0
-  Pop $1
-  ${If} $1 != ""
-    Push "1"
-  ${Else}
-    Push "0"
-  ${EndIf}
+{{else if .ExeImageName}}  Push "0"
 {{else}}  Push "0"
 {{end}}FunctionEnd
 
@@ -649,7 +642,7 @@ Function un.KillRunningApp
     ${IfNot} ${Silent}
       MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "The application is currently running.$\r$\nDo you want to close it and continue with the uninstallation?" IDNO un_kill_declined
     ${EndIf}
-{{if .ExeDetectPS}}    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -EncodedCommand {{.ExeKillPS}}'
+{{if .ExeKillPS}}    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -EncodedCommand {{.ExeKillPS}}'
     Sleep 400
 {{else}}    nsExec::ExecToLog 'taskkill /IM "{{.ExeImageName}}"'
     StrCpy $1 0
@@ -658,11 +651,10 @@ Function un.KillRunningApp
       Call un.AppIsRunning
       Pop $2
       ${If} $2 == "0"
-        Goto un_kill_force_done
+        Goto un_kill_app_end
       ${EndIf}
       IntOp $1 $1 + 1
     ${LoopUntil} $1 >= 10
-    un_kill_force_done:
     nsExec::ExecToLog 'taskkill /F /IM "{{.ExeImageName}}" /T'
     Sleep 400
 {{end}}    Goto un_kill_app_end
@@ -674,6 +666,8 @@ Function un.KillRunningApp
 
 Function ExtractPayload
   StrCpy $InstallFailed "0"
+  StrCpy $RollbackFailed "0"
+  StrCpy $FilesTouched "0"
   StrCpy $R7 "0"
   Call OpenLog
   StrCpy $LogText "install start: {{.AppName}} {{.AppVersion}}"
@@ -683,7 +677,7 @@ Function ExtractPayload
 {{range .PayloadItems}}
   StrCpy $LogText "extract: {{.Name}}"
   Call WriteLog
-  {{if .OutDir}}SetOutPath "$INSTDIR\{{.OutDir}}"{{else}}SetOutPath "$INSTDIR"{{end}}
+  {{if .OutDir}}SetOutPath "$PLUGINSDIR\payload\{{.OutDir}}"{{else}}SetOutPath "$PLUGINSDIR\payload"{{end}}
   {{if .IsDir}}File /r "{{.AbsPath}}\*.*"{{else}}File "{{.AbsPath}}"{{end}}
   IfErrors extract_rollback
   ${If} $R9 == "1"
@@ -693,7 +687,7 @@ Function ExtractPayload
     Sleep {{.SleepMs}}
   ${EndIf}
 {{end}}
-{{if .IconFileName}}  SetOutPath "$INSTDIR"
+{{if .IconFileName}}  SetOutPath "$PLUGINSDIR\payload"
   StrCpy $LogText "extract: {{.IconFileName}}"
   Call WriteLog
   File /oname={{.IconFileName}} "{{.InstallerIcon}}"
@@ -709,7 +703,7 @@ Function ExtractPayload
   ; File /r may silently skip a file locked by AV or a process.
   StrCpy $R7 "0"
   StrCpy $R8 ""
-{{range .VerifyFiles}}  ${IfNot} ${FileExists} "$INSTDIR\{{.}}"
+{{range .VerifyFiles}}  ${IfNot} ${FileExists} "$PLUGINSDIR\payload\{{.}}"
     IntOp $R7 $R7 + 1
     ${If} $R7 <= 8
       StrCpy $R8 "$R8{{.}}; "
@@ -736,8 +730,37 @@ Function ExtractPayload
     ${EndIf}
   ${EndIf}
 
+  ; Keep a copy of each destination file so a failed commit can restore it.
+{{range .InstallFiles}}  ClearErrors
+  CreateDirectory "$PLUGINSDIR\rollback\{{.BackupDir}}"
+  IfErrors extract_rollback
+  ${If} ${FileExists} "$INSTDIR\{{.Path}}"
+    ClearErrors
+    CopyFiles /SILENT "$INSTDIR\{{.Path}}" "$PLUGINSDIR\rollback\{{.BackupDir}}"
+    IfErrors extract_rollback
+  ${EndIf}
+{{end}}  StrCpy $LogText "commit started"
+  Call WriteLog
+  Call CloseLog
+  ClearErrors
+  CopyFiles /SILENT "$PLUGINSDIR\install.log" "$PLUGINSDIR\payload"
+  IfErrors extract_rollback
+{{range .InstallFiles}}  ClearErrors
+  CreateDirectory "$INSTDIR\{{.Dir}}"
+  IfErrors extract_rollback
+  ClearErrors
+  FileOpen $R0 "$PLUGINSDIR\rollback\{{.BackupDir}}\committed" w
+  IfErrors extract_rollback
+  FileClose $R0
+  StrCpy $FilesTouched "1"
+  ClearErrors
+  CopyFiles /SILENT "$PLUGINSDIR\payload\{{.Path}}" "$INSTDIR\{{.Dir}}"
+  IfErrors extract_rollback
+{{end}}  FileOpen $LogHandle "$INSTDIR\install.log" a
+  StrCpy $LogText "payload committed"
+  Call WriteLog
+
   ; Standard NSIS backend: shortcuts, Add/Remove Programs entry, uninstaller.
-  ; Only reached when verification passed — failures jump to extract_rollback.
   ${If} $OptDesktop == "1"
     {{if .IconFileName}}CreateShortcut "$DESKTOP\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}" "" "$INSTDIR\{{.IconFileName}}" 0{{else}}CreateShortcut "$DESKTOP\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"{{end}}
     StrCpy $LogText "desktop shortcut created"
@@ -766,6 +789,9 @@ Function ExtractPayload
   Call WriteLog
   StrCpy $LogText "uninstaller written"
   Call WriteLog
+  StrCpy $LogText "install finished"
+  Call WriteLog
+  Call CloseLog
 
   ${If} $R9 == "1"
     ${If} $R7 == "0"
@@ -776,47 +802,83 @@ Function ExtractPayload
       WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "done"
     ${EndIf}
   ${EndIf}
-  StrCpy $LogText "install finished"
-  Call WriteLog
-  Call CloseLog
   Goto extract_end
 
-  ; Rollback: remove everything this run may have created so a failed install
-  ; never leaves a half-installed app behind.
 extract_rollback:
   ${If} $R7 == "0"
-    StrCpy $LogText "extraction failed"
+    StrCpy $LogText "installation failed during extraction or commit"
     Call WriteLog
-  ${EndIf}
-  ${IfNot} ${Silent}
-    ${If} $R9 != "1"
-      MessageBox MB_ICONSTOP|MB_OK "Installation failed: not all files could be extracted.$\r$\nThe installation was rolled back."
-    ${EndIf}
-  ${EndIf}
-  ${If} $R9 == "1"
-    ${If} $R7 == "0"
-      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "98"
-      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Installation failed: files could not be extracted. The installation was rolled back."
-      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "error"
-      Sleep 60
-    ${EndIf}
   ${EndIf}
   StrCpy $LogText "rollback started"
   Call WriteLog
-  ${If} $OptDesktop == "1"
-    Delete "$DESKTOP\{{.AppName}}.lnk"
-  ${EndIf}
-  ${If} $OptStartMenu == "1"
-    Delete "$SMPROGRAMS\{{.AppName}}.lnk"
-  ${EndIf}
-  SetRegView 64
-  DeleteRegKey ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}"
-  Delete "$INSTDIR\Uninstall.exe"
   Call CloseLog
-  ; Leave $INSTDIR before RMDir /r: SetOutPath makes it the current directory,
-  ; and Windows cannot remove the process working directory.
   SetOutPath "$TEMP"
-  RMDir /r "$INSTDIR"
+{{range .InstallFiles}}  ${If} ${FileExists} "$PLUGINSDIR\rollback\{{.BackupDir}}\committed"
+    ${If} ${FileExists} "$PLUGINSDIR\rollback\{{.BackupDir}}\{{.Name}}"
+      ClearErrors
+      Delete "$INSTDIR\{{.Path}}"
+      IfErrors rollback_delete_failed_{{.BackupDir}}
+      Goto rollback_delete_done_{{.BackupDir}}
+      rollback_delete_failed_{{.BackupDir}}:
+        StrCpy $RollbackFailed "1"
+      rollback_delete_done_{{.BackupDir}}:
+      CreateDirectory "$INSTDIR\{{.Dir}}"
+      ClearErrors
+      CopyFiles /SILENT "$PLUGINSDIR\rollback\{{.BackupDir}}\{{.Name}}" "$INSTDIR\{{.Dir}}"
+      IfErrors rollback_copy_failed_{{.BackupDir}}
+      Goto rollback_copy_done_{{.BackupDir}}
+      rollback_copy_failed_{{.BackupDir}}:
+        StrCpy $RollbackFailed "1"
+      rollback_copy_done_{{.BackupDir}}:
+    ${Else}
+      ClearErrors
+      Delete "$INSTDIR\{{.Path}}"
+      IfErrors rollback_new_delete_failed_{{.BackupDir}}
+      Goto rollback_new_delete_done_{{.BackupDir}}
+      rollback_new_delete_failed_{{.BackupDir}}:
+        StrCpy $RollbackFailed "1"
+      rollback_new_delete_done_{{.BackupDir}}:
+    ${EndIf}
+  ${EndIf}
+{{end}}  ${If} $RollbackFailed == "0"
+  ${If} $FilesTouched == "1"
+    StrCpy $LogText "rollback completed"
+  ${Else}
+    StrCpy $LogText "installation failed before destination files were changed"
+  ${EndIf}
+  ${Else}
+    StrCpy $LogText "rollback incomplete: one or more files could not be restored"
+  ${EndIf}
+  FileOpen $LogHandle "$PLUGINSDIR\install.log" a
+  Call WriteLog
+  Call CloseLog
+  ${IfNot} ${Silent}
+    ${If} $R9 != "1"
+      ${If} $RollbackFailed == "0"
+        ${If} $FilesTouched == "1"
+          MessageBox MB_ICONSTOP|MB_OK "Installation failed while preparing or writing files.$\r$\nThe installation was rolled back; existing files were preserved."
+        ${Else}
+          MessageBox MB_ICONSTOP|MB_OK "Installation failed before any files were changed. Existing files were preserved."
+        ${EndIf}
+      ${Else}
+        MessageBox MB_ICONSTOP|MB_OK "Installation failed and rollback was incomplete. Some files may remain in the installation folder."
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $R9 == "1"
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "98"
+    ${If} $RollbackFailed == "0"
+      ${If} $FilesTouched == "1"
+        WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Installation failed while preparing or writing files. Existing files were restored."
+      ${Else}
+        WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Installation failed before any files were changed. Existing files were preserved."
+      ${EndIf}
+    ${Else}
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Installation failed; rollback was incomplete. Some files may remain."
+    ${EndIf}
+    WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "error"
+    Sleep 60
+  ${EndIf}
   StrCpy $InstallFailed "1"
   SetErrorLevel 2
 
@@ -1268,7 +1330,7 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
 })();
 `
 
-const version = "0.2.0"
+const version = "0.2.1"
 
 const pageFileExt = ".html.cronaz"
 
@@ -1297,6 +1359,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "version", "-version", "--version":
+		logo.Print(os.Stdout)
 		fmt.Printf("cronaz %s\n", version)
 	case "help", "-h", "--help":
 		usage()
@@ -1649,6 +1712,7 @@ func cmdBuild(args []string) error {
 		iconFileName = pickIconFileName(payloadDir)
 		verifyFiles = append(verifyFiles, escapeNSIS(iconFileName))
 	}
+	installFiles := makeInstallFiles(verifyFiles)
 
 	data := templateData{
 		AppID:             escapeNSIS(cfg.App.ID),
@@ -1660,6 +1724,7 @@ func cmdBuild(args []string) error {
 		DefaultDir:        defaultDirNSIS,
 		PayloadItems:      payloadItems,
 		VerifyFiles:       verifyFiles,
+		InstallFiles:      installFiles,
 		ExeRelPath:        exeRel,
 		ExeImageName:      escapeNSIS(filepath.Base(cfg.Payload.Executable)),
 		InstallerIcon:     installerIcon,
@@ -2173,9 +2238,8 @@ var scriptExts = map[string]bool{
 }
 
 // scriptProcessCommands returns base64-encoded PowerShell commands (for
-// powershell -EncodedCommand) that detect and kill a running instance of a
-// script payload by matching the host process CommandLine against the file
-// name. Returns empty strings for regular .exe payloads.
+// powershell -EncodedCommand) that detect the target process. Script payloads
+// are matched by CommandLine; executable payloads are matched by process name.
 func escapePSLike(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -2190,7 +2254,10 @@ func escapePSLike(s string) string {
 
 func scriptProcessCommands(executable string) (detect, kill string) {
 	if !scriptExts[strings.ToLower(filepath.Ext(executable))] {
-		return "", ""
+		name := strings.TrimSuffix(filepath.Base(executable), filepath.Ext(executable))
+		name = strings.ReplaceAll(name, "'", "''")
+		query := "$ProgressPreference='SilentlyContinue';$ErrorActionPreference='SilentlyContinue';Get-Process -Name '" + name + "' -ErrorAction SilentlyContinue|select -First 1 -Expand Id"
+		return encodePSCommand(query), ""
 	}
 	pat := "*" + escapePSLike(filepath.Base(executable)) + "*"
 	pat = strings.ReplaceAll(pat, "'", "''")
@@ -2203,6 +2270,37 @@ func scriptProcessCommands(executable string) (detect, kill string) {
 	detect = encodePSCommand(prefix + query + "|select -First 1 -Expand ProcessId")
 	kill = encodePSCommand(prefix + query + "|%{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}")
 	return detect, kill
+}
+
+func makeInstallFiles(verifyFiles []string) []installFile {
+	paths := append([]string(nil), verifyFiles...)
+	hasInstallLog := false
+	for _, path := range paths {
+		path = strings.ReplaceAll(filepath.ToSlash(path), "/", `\`)
+		if strings.EqualFold(path, "install.log") {
+			hasInstallLog = true
+			break
+		}
+	}
+	if !hasInstallLog {
+		paths = append(paths, "install.log")
+	}
+
+	files := make([]installFile, 0, len(paths))
+	for i, path := range paths {
+		path = strings.ReplaceAll(filepath.ToSlash(path), "/", `\`)
+		dir, name := "", path
+		if sep := strings.LastIndex(path, `\`); sep >= 0 {
+			dir, name = path[:sep], path[sep+1:]
+		}
+		files = append(files, installFile{
+			Path:      path,
+			Dir:       dir,
+			Name:      name,
+			BackupDir: fmt.Sprintf("%04d", i+1),
+		})
+	}
+	return files
 }
 
 // encodePSCommand encodes a PowerShell script for -EncodedCommand
