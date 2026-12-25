@@ -261,8 +261,11 @@ func TestPickIconFileName(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 	os.WriteFile(filepath.Join(dir, "app-icon-2.ico"), []byte("x"), 0o644)
-	if got := pickIconFileName(dir); got != "app-icon-2.ico" {
-		t.Fatalf("all taken -> fallback app-icon-2.ico, got %q", got)
+	if got := pickIconFileName(dir); got != "app-icon-3.ico" {
+		t.Fatalf("all three taken -> app-icon-3.ico, got %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "app-icon-3.ico")); !os.IsNotExist(err) {
+		t.Fatal("pickIconFileName must return a name that does not collide with payload files")
 	}
 }
 
@@ -1621,4 +1624,318 @@ func TestConfig_JSONTags(t *testing.T) {
 func TestUsage_ContainsCommands(t *testing.T) {
 	// usage() writes to stdout — can't easily capture; just check function exists
 	// indirectly via source-level contract: skip actual call
+}
+
+// ---------- regressions for stability fixes ----------
+
+func TestEscapeNSIS_LoneCR(t *testing.T) {
+	if got := escapeNSIS("a\rb"); got != `a$\rb` {
+		t.Fatalf("lone CR = %q", got)
+	}
+}
+
+func TestResolveInstallDirTokensNSIS_LiteralDollar(t *testing.T) {
+	got := resolveInstallDirTokensNSIS(`C:\Apps\$foo\${appId}`, "id", "N")
+	if got != `C:\Apps\$$foo\id` {
+		t.Fatalf("literal dollar should be escaped, got %q", got)
+	}
+}
+
+func TestLoadAndValidateConfig_UnknownField(t *testing.T) {
+	root, _ := makeValidProject(t)
+	cfgPath := filepath.Join(root, "typo.json")
+	raw := `{"app":{"id":"com.t.a","name":"N","version":"1"},"payload":{"from":"payload","executable":"app.exe"},"requirments":{}}`
+	os.WriteFile(cfgPath, []byte(raw), 0o644)
+	_, err := loadAndValidateConfig(cfgPath, root)
+	if err == nil {
+		t.Fatal("expected unknown field error")
+	}
+	if !strings.Contains(err.Error(), "requirments") || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("error should name the unknown field: %v", err)
+	}
+}
+
+func TestLoadAndValidateConfig_TrailingData(t *testing.T) {
+	root, _ := makeValidProject(t)
+	cfgPath := filepath.Join(root, "trailing.json")
+	raw := `{"app":{"id":"x","name":"N","version":"1"},"payload":{"from":"payload","executable":"app.exe"}}{}`
+	os.WriteFile(cfgPath, []byte(raw), 0o644)
+	if _, err := loadAndValidateConfig(cfgPath, root); err == nil || !strings.Contains(err.Error(), "unexpected data") {
+		t.Fatalf("expected trailing data error, got %v", err)
+	}
+}
+
+func TestLoadAndValidateConfig_InvalidNamesAndPaths(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*Config)
+		want string
+	}{
+		{"colon in app.name", func(c *Config) { c.App.Name = "Bad: Name" }, "app.name"},
+		{"slash in app.id", func(c *Config) { c.App.ID = "bad/id" }, "app.id"},
+		{"star in app.version", func(c *Config) { c.App.Version = "1*0" }, "app.version"},
+		{"path separator in filename", func(c *Config) { c.BuildDist.Filename = `..\\evil.exe` }, "build_dist.filename"},
+		{"quote in defaultDir", func(c *Config) { c.Install.DefaultDir = `C:\\Apps\\Bad "Dir"` }, "install.defaultDir"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := makeValidProject(t)
+			cfg := Config{
+				App:     AppConfig{ID: "com.t.a", Name: "N", Version: "1"},
+				Payload: PayloadConfig{From: "payload", Executable: "app.exe"},
+			}
+			tc.mut(&cfg)
+			raw, _ := json.Marshal(cfg)
+			p := filepath.Join(root, "c.json")
+			os.WriteFile(p, raw, 0o644)
+			_, err := loadAndValidateConfig(p, root)
+			if err == nil {
+				t.Fatal("expected validation error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q should mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadAndValidateConfig_ExecutableOutsidePayload(t *testing.T) {
+	root, _ := makeValidProject(t)
+	cfg := Config{
+		App:     AppConfig{ID: "x", Name: "N", Version: "1"},
+		Payload: PayloadConfig{From: "payload", Executable: `..\\app.exe`},
+	}
+	raw, _ := json.Marshal(cfg)
+	p := filepath.Join(root, "c.json")
+	os.WriteFile(p, raw, 0o644)
+	if _, err := loadAndValidateConfig(p, root); err == nil || !strings.Contains(err.Error(), "payload.executable") {
+		t.Fatalf("expected executable path error, got %v", err)
+	}
+}
+
+func TestLoadAndValidateConfig_ExecutableIsDir(t *testing.T) {
+	root, _ := makeValidProject(t)
+	os.MkdirAll(filepath.Join(root, "payload", "subdir"), 0o755)
+	cfg := Config{
+		App:     AppConfig{ID: "x", Name: "N", Version: "1"},
+		Payload: PayloadConfig{From: "payload", Executable: "subdir"},
+	}
+	raw, _ := json.Marshal(cfg)
+	p := filepath.Join(root, "c.json")
+	os.WriteFile(p, raw, 0o644)
+	if _, err := loadAndValidateConfig(p, root); err == nil || !strings.Contains(err.Error(), "directory") {
+		t.Fatalf("expected directory error, got %v", err)
+	}
+}
+
+func TestLoadAndValidateConfig_LogoIsDir(t *testing.T) {
+	root, _ := makeValidProject(t)
+	os.MkdirAll(filepath.Join(root, "logo.svg"), 0o755)
+	cfg := Config{
+		App:      AppConfig{ID: "x", Name: "N", Version: "1"},
+		Payload:  PayloadConfig{From: "payload", Executable: "app.exe"},
+		Branding: BrandingConfig{Logo: "logo.svg"},
+	}
+	raw, _ := json.Marshal(cfg)
+	p := filepath.Join(root, "c.json")
+	os.WriteFile(p, raw, 0o644)
+	if _, err := loadAndValidateConfig(p, root); err == nil || !strings.Contains(err.Error(), "must be a file") {
+		t.Fatalf("expected logo file error, got %v", err)
+	}
+}
+
+func TestLoadAndValidateConfig_RequirementsDefaultsAndTrim(t *testing.T) {
+	root, _ := makeValidProject(t)
+	cfg := Config{
+		App:          AppConfig{ID: "x", Name: "N", Version: "1"},
+		Payload:      PayloadConfig{From: "payload", Executable: "app.exe"},
+		UI:           UIConfig{Mode: "quick"},
+		Requirements: &RequirementsConfig{Mode: " block "},
+	}
+	raw, _ := json.Marshal(cfg)
+	p := filepath.Join(root, "c.json")
+	os.WriteFile(p, raw, 0o644)
+	got, err := loadAndValidateConfig(p, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Requirements.Mode != "block" {
+		t.Fatalf("requirements.mode = %q, want block", got.Requirements.Mode)
+	}
+}
+
+func TestLoadAndValidateConfig_RequirementsMissingFields(t *testing.T) {
+	root, _ := makeValidProject(t)
+	// requirements without mode defaults to warn; no checks is valid in quick mode
+	cfg := Config{
+		App:          AppConfig{ID: "x", Name: "N", Version: "1"},
+		Payload:      PayloadConfig{From: "payload", Executable: "app.exe"},
+		UI:           UIConfig{Mode: "quick"},
+		Requirements: &RequirementsConfig{},
+	}
+	raw, _ := json.Marshal(cfg)
+	p := filepath.Join(root, "c.json")
+	os.WriteFile(p, raw, 0o644)
+	got, err := loadAndValidateConfig(p, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Requirements.Mode != "warn" {
+		t.Fatalf("requirements.mode default = %q", got.Requirements.Mode)
+	}
+}
+
+func TestLoadAndValidateConfig_RequirementsBadFields(t *testing.T) {
+	cases := []struct {
+		name string
+		req  RequirementsConfig
+		want string
+	}{
+		{"bad mode", RequirementsConfig{Mode: "nope"}, "requirements.mode"},
+		{"bad minWindows", RequirementsConfig{MinWindows: "12"}, "requirements.minWindows"},
+		{"bad arch", RequirementsConfig{Arch: []string{"sparc"}}, "requirements.arch"},
+		{"negative ram", RequirementsConfig{MinRamMb: -1}, "minRamMb"},
+		{"huge disk", RequirementsConfig{MinDiskMb: 2147483648}, "minDiskMb"},
+		{"full mode without pages", RequirementsConfig{}, "requirements.pages"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := makeValidProject(t)
+			r := tc.req
+			cfg := Config{
+				App:          AppConfig{ID: "x", Name: "N", Version: "1"},
+				Payload:      PayloadConfig{From: "payload", Executable: "app.exe"},
+				Requirements: &r,
+			}
+			raw, _ := json.Marshal(cfg)
+			p := filepath.Join(root, "c.json")
+			os.WriteFile(p, raw, 0o644)
+			_, err := loadAndValidateConfig(p, root)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q should mention %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckNSISPath(t *testing.T) {
+	if err := checkNSISPath(`C:\\short\\file.txt`); err != nil {
+		t.Fatalf("short path rejected: %v", err)
+	}
+	long := `C:\\` + strings.Repeat(`dir\\`, 80) + `file.txt`
+	err := checkNSISPath(long)
+	if err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("long path should be rejected clearly, got %v", err)
+	}
+}
+
+func TestCollectPayloadItems_RejectsLongPath(t *testing.T) {
+	dir := t.TempDir()
+	deep := dir
+	for i := 0; i < 10; i++ {
+		deep = filepath.Join(deep, "long_directory_name_12345")
+	}
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Skipf("filesystem cannot create long test path: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(deep, "f.txt"), []byte("x"), 0o644); err != nil {
+		t.Skipf("filesystem cannot write long test path: %v", err)
+	}
+	if _, _, _, err := collectPayloadItems(dir); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("expected clear long path error, got %v", err)
+	}
+}
+
+func TestScriptProcessCommands_SuppressesPSProgress(t *testing.T) {
+	d, k := scriptProcessCommands("hello.cmd")
+	for _, enc := range []string{d, k} {
+		dec := decodePS(t, enc)
+		if !strings.Contains(dec, "$ProgressPreference='SilentlyContinue'") || !strings.Contains(dec, "$ErrorActionPreference='SilentlyContinue'") {
+			t.Fatalf("PS progress/error output must be suppressed to avoid false positives: %s", dec)
+		}
+	}
+}
+
+func TestScriptProcessCommands_FitsNSISStringLimit(t *testing.T) {
+	d, k := scriptProcessCommands("some fairly long application script name.cmd")
+	for _, enc := range []string{d, k} {
+		line := len("  nsExec::ExecToStack 'powershell -NoProfile -NonInteractive -EncodedCommand " + enc + "'")
+		if line >= 1024 {
+			t.Fatalf("encoded command line is %d characters; NSIS truncates at 1024", line)
+		}
+	}
+}
+
+func TestScriptProcessCommands_QuotesAndBrackets(t *testing.T) {
+	d, _ := scriptProcessCommands(`it's [x].cmd`)
+	if d == "" {
+		t.Fatal("expected command")
+	}
+	dec := decodePS(t, d)
+	if !strings.Contains(dec, "it''s") {
+		t.Fatalf("single quote not doubled for PowerShell: %s", dec)
+	}
+	if !strings.Contains(dec, "`[") || !strings.Contains(dec, "`]") {
+		t.Fatalf("brackets not escaped for -like: %s", dec)
+	}
+}
+
+func TestResolveOrBuildUIHost_Directory(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := resolveOrBuildUIHost(dir, t.TempDir(), newBuildLog(logQuiet)); err == nil || !strings.Contains(err.Error(), "directory") {
+		t.Fatalf("expected directory error, got %v", err)
+	}
+}
+
+func TestFindMakensis_OverrideDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := findMakensis(dir); err == nil || !strings.Contains(err.Error(), "directory") {
+		t.Fatalf("expected directory error, got %v", err)
+	}
+}
+
+func TestCmdArgsRejectPositional(t *testing.T) {
+	if err := cmdBuild([]string{"unexpected"}); err == nil || !strings.Contains(err.Error(), "unexpected argument") {
+		t.Fatalf("cmdBuild extra arg = %v", err)
+	}
+	if err := cmdInstall([]string{"unexpected"}); err == nil || !strings.Contains(err.Error(), "unexpected argument") {
+		t.Fatalf("cmdInstall extra arg = %v", err)
+	}
+	if err := cmdUninstall([]string{"unexpected"}); err == nil || !strings.Contains(err.Error(), "unexpected argument") {
+		t.Fatalf("cmdUninstall extra arg = %v", err)
+	}
+}
+
+func TestTemplate_Logging(t *testing.T) {
+	out := renderTemplate(t, baseTemplateData())
+	for _, want := range []string{"Function OpenLog", "Function WriteLog", "Function CloseLog", "Function un.OpenLog", "install.log", "FileWriteUTF16LE"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("template missing logging piece %q", want)
+		}
+	}
+}
+
+func TestTemplate_RollbackUIErrorAndWorkdir(t *testing.T) {
+	out := renderTemplate(t, baseTemplateData())
+	idx := strings.Index(out, "extract_rollback:")
+	if idx < 0 {
+		t.Fatal("rollback label missing")
+	}
+	rollback := out[idx:]
+	if !strings.Contains(rollback, "Installation failed: files could not be extracted") {
+		t.Error("rollback should report failure to the WebView2 progress page")
+	}
+	if !strings.Contains(rollback, `SetOutPath "$TEMP"`) {
+		t.Error("rollback must leave $INSTDIR before RMDir /r")
+	}
+	unIdx := strings.Index(out, `Section "Uninstall"`)
+	if unIdx < 0 {
+		t.Fatal("uninstall section missing")
+	}
+	if !strings.Contains(out[unIdx:], `SetOutPath "$TEMP"`) {
+		t.Error("uninstall should leave $INSTDIR before RMDir /r")
+	}
 }

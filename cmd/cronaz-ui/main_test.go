@@ -896,3 +896,44 @@ func TestUIState_JSONTags(t *testing.T) {
 		}
 	}
 }
+
+func TestStartInstall_BlockedOnRequirementsBlock(t *testing.T) {
+	h, _, ipc := newTestHost(t, []string{"welcome", "progress", "finish"})
+	defer h.shutdown()
+	h.mu.Lock()
+	h.onRequirements = true
+	h.requirementsMode = "block"
+	h.mu.Unlock()
+	h.startInstall()
+	if _, err := os.Stat(filepath.Join(ipc, "cmd.ini")); !os.IsNotExist(err) {
+		t.Fatal("startInstall must not write cmd.ini while requirements are blocking")
+	}
+	h.mu.Lock()
+	inst := h.installing
+	h.mu.Unlock()
+	if inst {
+		t.Fatal("installing must stay false while requirements are blocking")
+	}
+}
+
+func TestStartInstall_BlockedUntilRequirementsContinue(t *testing.T) {
+	h, _, ipc := newTestHost(t, []string{"welcome", "progress", "finish"})
+	defer h.shutdown()
+	h.mu.Lock()
+	h.onRequirements = true
+	h.requirementsMode = "warn"
+	h.mu.Unlock()
+	h.startInstall()
+	if _, err := os.Stat(filepath.Join(ipc, "cmd.ini")); !os.IsNotExist(err) {
+		t.Fatal("install must wait until the requirements page is left")
+	}
+	h.continueRequirements()
+	if h.isOnRequirements() {
+		t.Fatal("continueRequirements should leave requirements in warn mode")
+	}
+	h.startInstall()
+	vals := readINI(filepath.Join(ipc, "cmd.ini"))
+	if vals["action"] != "install" {
+		t.Fatalf("install should start after continue, cmd.ini = %v", vals)
+	}
+}

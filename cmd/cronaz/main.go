@@ -233,6 +233,8 @@ Var OptStartMenuCheck
 Var OptStartMenu
 Var AppCancelled
 Var InstallFailed
+Var LogHandle
+Var LogText
 {{if eq .UIMode "full"}}Var Action
 Var ChosenDir
 Var Beat
@@ -249,6 +251,54 @@ Page custom CronazOptionsPage CronazOptionsPageLeave{{end}}
 !insertmacro MUI_PAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+
+; Installer log in $INSTDIR\install.log (UTF-16LE with BOM). Written with plain
+; NSIS file commands because this NSIS build has no NSIS_CONFIG_LOG.
+Function OpenLog
+  StrCpy $LogHandle ""
+  CreateDirectory "$INSTDIR"
+  FileOpen $LogHandle "$INSTDIR\install.log" w
+  ${If} $LogHandle != ""
+    FileWriteByte $LogHandle 255
+    FileWriteByte $LogHandle 254
+  ${EndIf}
+FunctionEnd
+
+Function WriteLog
+  ${If} $LogHandle != ""
+    FileWriteUTF16LE $LogHandle "$LogText$\r$\n"
+  ${EndIf}
+FunctionEnd
+
+Function CloseLog
+  ${If} $LogHandle != ""
+    FileClose $LogHandle
+    StrCpy $LogHandle ""
+  ${EndIf}
+FunctionEnd
+
+Function un.OpenLog
+  StrCpy $LogHandle ""
+  CreateDirectory "$INSTDIR"
+  FileOpen $LogHandle "$INSTDIR\install.log" w
+  ${If} $LogHandle != ""
+    FileWriteByte $LogHandle 255
+    FileWriteByte $LogHandle 254
+  ${EndIf}
+FunctionEnd
+
+Function un.WriteLog
+  ${If} $LogHandle != ""
+    FileWriteUTF16LE $LogHandle "$LogText$\r$\n"
+  ${EndIf}
+FunctionEnd
+
+Function un.CloseLog
+  ${If} $LogHandle != ""
+    FileClose $LogHandle
+    StrCpy $LogHandle ""
+  ${EndIf}
+FunctionEnd
 
 {{if .HasRequirements}}; Checks the machine against the optional requirements section. Writes the
 ; result (mode, failed and per-check required/actual/ok) to requirements.ini
@@ -514,7 +564,7 @@ FunctionEnd
 
 ; Pushes "1" on the stack when the app's exe image is running, "0" otherwise.
 Function AppIsRunning
-{{if .ExeDetectPS}}  nsExec::ExecToStack 'powershell -NoProfile -EncodedCommand {{.ExeDetectPS}}'
+{{if .ExeDetectPS}}  nsExec::ExecToStack 'powershell -NoProfile -NonInteractive -EncodedCommand {{.ExeDetectPS}}'
   Pop $0
   Pop $1
   ${If} $1 != ""
@@ -546,7 +596,7 @@ Function KillRunningApp
     ${IfNot} ${Silent}
       MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "The application is currently running.$\r$\nDo you want to close it and continue?" IDNO kill_declined
     ${EndIf}
-{{if .ExeDetectPS}}    nsExec::ExecToLog 'powershell -NoProfile -EncodedCommand {{.ExeKillPS}}'
+{{if .ExeDetectPS}}    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -EncodedCommand {{.ExeKillPS}}'
     Sleep 400
 {{else}}    nsExec::ExecToLog 'taskkill /IM "{{.ExeImageName}}"'
     StrCpy $1 0
@@ -572,7 +622,7 @@ Function KillRunningApp
 ; Uninstaller-side variant: functions called from the uninstall section must
 ; be named un.* — same logic so locked files don't survive RMDir.
 Function un.AppIsRunning
-{{if .ExeDetectPS}}  nsExec::ExecToStack 'powershell -NoProfile -EncodedCommand {{.ExeDetectPS}}'
+{{if .ExeDetectPS}}  nsExec::ExecToStack 'powershell -NoProfile -NonInteractive -EncodedCommand {{.ExeDetectPS}}'
   Pop $0
   Pop $1
   ${If} $1 != ""
@@ -599,7 +649,7 @@ Function un.KillRunningApp
     ${IfNot} ${Silent}
       MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "The application is currently running.$\r$\nDo you want to close it and continue with the uninstallation?" IDNO un_kill_declined
     ${EndIf}
-{{if .ExeDetectPS}}    nsExec::ExecToLog 'powershell -NoProfile -EncodedCommand {{.ExeKillPS}}'
+{{if .ExeDetectPS}}    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -EncodedCommand {{.ExeKillPS}}'
     Sleep 400
 {{else}}    nsExec::ExecToLog 'taskkill /IM "{{.ExeImageName}}"'
     StrCpy $1 0
@@ -624,7 +674,15 @@ Function un.KillRunningApp
 
 Function ExtractPayload
   StrCpy $InstallFailed "0"
+  StrCpy $R7 "0"
+  Call OpenLog
+  StrCpy $LogText "install start: {{.AppName}} {{.AppVersion}}"
+  Call WriteLog
+  StrCpy $LogText "target: $INSTDIR"
+  Call WriteLog
 {{range .PayloadItems}}
+  StrCpy $LogText "extract: {{.Name}}"
+  Call WriteLog
   {{if .OutDir}}SetOutPath "$INSTDIR\{{.OutDir}}"{{else}}SetOutPath "$INSTDIR"{{end}}
   {{if .IsDir}}File /r "{{.AbsPath}}\*.*"{{else}}File "{{.AbsPath}}"{{end}}
   IfErrors extract_rollback
@@ -636,6 +694,8 @@ Function ExtractPayload
   ${EndIf}
 {{end}}
 {{if .IconFileName}}  SetOutPath "$INSTDIR"
+  StrCpy $LogText "extract: {{.IconFileName}}"
+  Call WriteLog
   File /oname={{.IconFileName}} "{{.InstallerIcon}}"
   IfErrors extract_rollback
   ${If} $R9 == "1"
@@ -656,6 +716,8 @@ Function ExtractPayload
     ${EndIf}
   ${EndIf}
 {{end}}  ${If} $R7 > 0
+    StrCpy $LogText "verification failed: $R7 missing files"
+    Call WriteLog
     ${If} $R9 == "1"
       WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "98"
       WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Error: $R7 files missing after installation! ($R8...)"
@@ -678,9 +740,13 @@ Function ExtractPayload
   ; Only reached when verification passed — failures jump to extract_rollback.
   ${If} $OptDesktop == "1"
     {{if .IconFileName}}CreateShortcut "$DESKTOP\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}" "" "$INSTDIR\{{.IconFileName}}" 0{{else}}CreateShortcut "$DESKTOP\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"{{end}}
+    StrCpy $LogText "desktop shortcut created"
+    Call WriteLog
   ${EndIf}
   ${If} $OptStartMenu == "1"
     {{if .IconFileName}}CreateShortcut "$SMPROGRAMS\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}" "" "$INSTDIR\{{.IconFileName}}" 0{{else}}CreateShortcut "$SMPROGRAMS\{{.AppName}}.lnk" "$INSTDIR\{{.Executable}}"{{end}}
+    StrCpy $LogText "start menu shortcut created"
+    Call WriteLog
   ${EndIf}
 
   SetRegView 64
@@ -696,6 +762,10 @@ Function ExtractPayload
   WriteRegDWORD ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}" "NoRepair" 1
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  StrCpy $LogText "registry entry written"
+  Call WriteLog
+  StrCpy $LogText "uninstaller written"
+  Call WriteLog
 
   ${If} $R9 == "1"
     ${If} $R7 == "0"
@@ -706,16 +776,33 @@ Function ExtractPayload
       WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "done"
     ${EndIf}
   ${EndIf}
+  StrCpy $LogText "install finished"
+  Call WriteLog
+  Call CloseLog
   Goto extract_end
 
   ; Rollback: remove everything this run may have created so a failed install
   ; never leaves a half-installed app behind.
 extract_rollback:
+  ${If} $R7 == "0"
+    StrCpy $LogText "extraction failed"
+    Call WriteLog
+  ${EndIf}
   ${IfNot} ${Silent}
     ${If} $R9 != "1"
       MessageBox MB_ICONSTOP|MB_OK "Installation failed: not all files could be extracted.$\r$\nThe installation was rolled back."
     ${EndIf}
   ${EndIf}
+  ${If} $R9 == "1"
+    ${If} $R7 == "0"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "percent" "98"
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "message" "Installation failed: files could not be extracted. The installation was rolled back."
+      WriteINIStr "$PLUGINSDIR\progress.ini" "cronaz" "phase" "error"
+      Sleep 60
+    ${EndIf}
+  ${EndIf}
+  StrCpy $LogText "rollback started"
+  Call WriteLog
   ${If} $OptDesktop == "1"
     Delete "$DESKTOP\{{.AppName}}.lnk"
   ${EndIf}
@@ -725,6 +812,10 @@ extract_rollback:
   SetRegView 64
   DeleteRegKey ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}"
   Delete "$INSTDIR\Uninstall.exe"
+  Call CloseLog
+  ; Leave $INSTDIR before RMDir /r: SetOutPath makes it the current directory,
+  ; and Windows cannot remove the process working directory.
+  SetOutPath "$TEMP"
   RMDir /r "$INSTDIR"
   StrCpy $InstallFailed "1"
   SetErrorLevel 2
@@ -841,14 +932,26 @@ SectionEnd
 
 Section "Uninstall"
 {{if eq .ExecutionLevel "admin"}}  SetShellVarContext all
-{{end}}  Call un.KillRunningApp
+{{end}}  Call un.OpenLog
+  StrCpy $LogText "uninstall start: {{.AppName}} {{.AppVersion}}"
+  Call un.WriteLog
+  Call un.KillRunningApp
   ${If} $AppCancelled != "1"
+    StrCpy $LogText "removing shortcuts and registry"
+    Call un.WriteLog
     Delete "$DESKTOP\{{.AppName}}.lnk"
     Delete "$SMPROGRAMS\{{.AppName}}.lnk"
     SetRegView 64
     DeleteRegKey ${UNINSTALL_ROOT} "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{.AppID}}"
+    StrCpy $LogText "uninstall finished"
+    Call un.WriteLog
+    Call un.CloseLog
+    SetOutPath "$TEMP"
     RMDir /r "$INSTDIR"
   ${Else}
+    StrCpy $LogText "uninstall cancelled: application is still running"
+    Call un.WriteLog
+    Call un.CloseLog
     SetErrorLevel 1602
   ${EndIf}
 SectionEnd
@@ -1329,7 +1432,13 @@ func cmdBuild(args []string) error {
 	verbose := fs.Bool("verbose", false, "print every build step, command and file")
 	quiet := fs.Bool("quiet", false, "print only the final result and errors")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	if *verbose && *quiet {
 		return errors.New("--verbose and --quiet cannot be used together")
@@ -1693,7 +1802,13 @@ func cmdInstall(args []string) error {
 	dirFlag := fs.String("dir", "", "installation directory (default %LOCALAPPDATA%\\Programs\\cronaz)")
 	noPath := fs.Bool("no-path", false, "do not add the install directory to the user PATH")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 
 	logo.Print(os.Stdout)
@@ -1773,7 +1888,13 @@ func cmdUninstall(args []string) error {
 	dirFlag := fs.String("dir", "", "installation directory (default %LOCALAPPDATA%\\Programs\\cronaz)")
 	keepPath := fs.Bool("keep-path", false, "do not remove the PATH entry")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 
 	logo.Print(os.Stdout)
@@ -1951,8 +2072,14 @@ func collectPayloadItems(payloadDir string) ([]payloadItem, []string, int64, err
 		if err != nil {
 			return err
 		}
+		if err := checkNSISPath(path); err != nil {
+			return err
+		}
 		rel, err := filepath.Rel(payloadDir, path)
 		if err != nil {
+			return err
+		}
+		if err := checkNSISPath(rel); err != nil {
 			return err
 		}
 		top := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
@@ -2049,15 +2176,32 @@ var scriptExts = map[string]bool{
 // powershell -EncodedCommand) that detect and kill a running instance of a
 // script payload by matching the host process CommandLine against the file
 // name. Returns empty strings for regular .exe payloads.
+func escapePSLike(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '`', '*', '?', '[', ']':
+			b.WriteRune('`')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func scriptProcessCommands(executable string) (detect, kill string) {
 	if !scriptExts[strings.ToLower(filepath.Ext(executable))] {
 		return "", ""
 	}
-	pat := "*" + filepath.Base(executable) + "*"
-	hosts := "($_.Name -eq 'cmd.exe' -or $_.Name -eq 'powershell.exe' -or $_.Name -eq 'pwsh.exe' -or $_.Name -eq 'wscript.exe' -or $_.Name -eq 'cscript.exe')"
-	query := fmt.Sprintf("Get-CimInstance Win32_Process | Where-Object { %s -and $_.CommandLine -like '%s' }", hosts, pat)
-	detect = encodePSCommand(query + " | Select-Object -First 1 -ExpandProperty ProcessId")
-	kill = encodePSCommand(query + " | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }")
+	pat := "*" + escapePSLike(filepath.Base(executable)) + "*"
+	pat = strings.ReplaceAll(pat, "'", "''")
+	hosts := "$_.Name -match '^(cmd|powershell|pwsh|wscript|cscript)\\.exe$'"
+	query := fmt.Sprintf("Get-CimInstance Win32_Process|?{%s -and $_.CommandLine -like '%s'}", hosts, pat)
+	// Suppress PowerShell progress/error output: nsExec::ExecToStack captures
+	// stderr too, so a harmless progress record would look like a running app.
+	// Keep the encoded command short: NSIS truncates strings at 1024 characters.
+	prefix := "$ProgressPreference='SilentlyContinue';$ErrorActionPreference='SilentlyContinue';"
+	detect = encodePSCommand(prefix + query + "|select -First 1 -Expand ProcessId")
+	kill = encodePSCommand(prefix + query + "|%{Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue}")
 	return detect, kill
 }
 
@@ -2076,18 +2220,28 @@ func encodePSCommand(script string) string {
 // that shortcuts and the uninstall registry entry will point at, avoiding
 // collisions with files already present in the payload.
 func pickIconFileName(payloadDir string) string {
-	for _, name := range []string{"icon.ico", "app-icon.ico", "app-icon-2.ico"} {
+	for i := 0; ; i++ {
+		name := "icon.ico"
+		switch {
+		case i == 1:
+			name = "app-icon.ico"
+		case i > 1:
+			name = fmt.Sprintf("app-icon-%d.ico", i)
+		}
 		if _, err := os.Stat(filepath.Join(payloadDir, name)); err != nil {
 			return name
 		}
 	}
-	return "app-icon-2.ico"
 }
 
 func resolveOrBuildUIHost(override, tmpDir string, log *buildLog) (string, error) {
 	if override != "" {
-		if _, err := os.Stat(override); err != nil {
+		st, err := os.Stat(override)
+		if err != nil {
 			return "", fmt.Errorf("specified --ui-host does not exist: %s", override)
+		}
+		if st.IsDir() {
+			return "", fmt.Errorf("specified --ui-host is a directory, not an executable: %s", override)
 		}
 		return filepath.Abs(override)
 	}
@@ -2401,8 +2555,20 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 
 	var cfg Config
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("JSON syntax error in %s: %w", path, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return Config{}, fmt.Errorf("JSON syntax error in %s: unexpected data after JSON object", path)
+	}
+
+	cfg.UI.Mode = strings.TrimSpace(cfg.UI.Mode)
+	cfg.Install.Mode = strings.TrimSpace(cfg.Install.Mode)
+	if cfg.Requirements != nil {
+		cfg.Requirements.Mode = strings.TrimSpace(cfg.Requirements.Mode)
 	}
 
 	if cfg.App.Publisher == "" {
@@ -2423,7 +2589,7 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	if cfg.Install.Mode == "" {
 		cfg.Install.Mode = "per-user"
 	}
-	if cfg.Install.DefaultDir == "" {
+	if strings.TrimSpace(cfg.Install.DefaultDir) == "" {
 		if cfg.Install.Mode == "per-machine" {
 			cfg.Install.DefaultDir = `${PROGRAMFILES}\${appName}`
 		} else {
@@ -2438,7 +2604,7 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	}
 	if cfg.Requirements != nil {
 		r := cfg.Requirements
-		if strings.TrimSpace(r.Mode) == "" {
+		if r.Mode == "" {
 			r.Mode = "warn"
 		}
 		r.MinWindows = strings.TrimSpace(r.MinWindows)
@@ -2461,6 +2627,29 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 	}
 	if strings.TrimSpace(cfg.App.Version) == "" {
 		errs = append(errs, "app.version is required")
+	}
+	for _, f := range []struct{ name, value string }{
+		{"app.id", cfg.App.ID},
+		{"app.name", cfg.App.Name},
+		{"app.version", cfg.App.Version},
+	} {
+		if hasInvalidFileChar(f.value) {
+			errs = append(errs, fmt.Sprintf("%s must not contain <>:\"/\\|?* or control characters: %q", f.name, f.value))
+		}
+	}
+	if hasInvalidFileChar(cfg.BuildDist.Filename) {
+		errs = append(errs, fmt.Sprintf("build_dist.filename must be a plain file name without path separators or <>:\"/\\|?*: %q", cfg.BuildDist.Filename))
+	} else if cfg.BuildDist.Filename != "" {
+		outName := applyTemplate(cfg.BuildDist.Filename, map[string]string{
+			"name":    strings.ReplaceAll(cfg.App.Name, " ", "-"),
+			"version": cfg.App.Version,
+		})
+		if outName == "" || outName == "." || outName == ".." || hasInvalidFileChar(outName) {
+			errs = append(errs, fmt.Sprintf("build_dist.filename produces an invalid file name after ${name}/${version} substitution: %q", outName))
+		}
+	}
+	if strings.ContainsAny(cfg.Install.DefaultDir, "\"\r\n") || hasControlRune(cfg.Install.DefaultDir) {
+		errs = append(errs, fmt.Sprintf("install.defaultDir must not contain double quotes or control characters: %q", cfg.Install.DefaultDir))
 	}
 	if cfg.Install.Mode != "per-user" && cfg.Install.Mode != "per-machine" {
 		errs = append(errs, "install.mode must be 'per-user' or 'per-machine'")
@@ -2487,9 +2676,13 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 		}
 		if r.MinRamMb < 0 {
 			errs = append(errs, "requirements.minRamMb cannot be negative")
+		} else if r.MinRamMb > 2147483647 {
+			errs = append(errs, "requirements.minRamMb is too large for NSIS (maximum 2147483647)")
 		}
 		if r.MinDiskMb < 0 {
 			errs = append(errs, "requirements.minDiskMb cannot be negative")
+		} else if r.MinDiskMb > 2147483647 {
+			errs = append(errs, "requirements.minDiskMb is too large for NSIS (maximum 2147483647)")
 		}
 		if r.Pages != "" {
 			if !strings.HasSuffix(strings.ToLower(r.Pages), pageFileExt) {
@@ -2511,8 +2704,13 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 			errs = append(errs, "payload.executable is required")
 		} else {
 			exePath := filepath.Join(payloadDir, cfg.Payload.Executable)
-			if _, err := os.Stat(exePath); err != nil {
+			cleanExe := filepath.Clean(cfg.Payload.Executable)
+			if filepath.IsAbs(cfg.Payload.Executable) || cleanExe == ".." || strings.HasPrefix(cleanExe, ".."+string(filepath.Separator)) {
+				errs = append(errs, fmt.Sprintf("payload.executable must be a relative path inside payload.from: %s", cfg.Payload.Executable))
+			} else if st, err := os.Stat(exePath); err != nil {
 				errs = append(errs, fmt.Sprintf("payload.executable does not exist: %s", exePath))
+			} else if st.IsDir() {
+				errs = append(errs, fmt.Sprintf("payload.executable is a directory, not a file: %s", exePath))
 			}
 		}
 	}
@@ -2558,8 +2756,11 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 		}
 	}
 	if cfg.Branding.Logo != "" {
-		if _, err := os.Stat(resolveRel(rootDir, cfg.Branding.Logo)); err != nil {
-			errs = append(errs, fmt.Sprintf("branding.logo does not exist: %s", resolveRel(rootDir, cfg.Branding.Logo)))
+		logoPath := resolveRel(rootDir, cfg.Branding.Logo)
+		if st, err := os.Stat(logoPath); err != nil {
+			errs = append(errs, fmt.Sprintf("branding.logo does not exist: %s", logoPath))
+		} else if st.IsDir() {
+			errs = append(errs, fmt.Sprintf("branding.logo must be a file: %s", logoPath))
 		}
 	}
 	if cfg.Branding.Icon != "" {
@@ -2571,13 +2772,19 @@ func loadAndValidateConfig(path, rootDir string) (Config, error) {
 		}
 	}
 	if cfg.Pages.License != nil && cfg.Pages.License.File != "" {
-		if _, err := os.Stat(resolveRel(rootDir, cfg.Pages.License.File)); err != nil {
-			errs = append(errs, fmt.Sprintf("pages.license.file does not exist: %s", resolveRel(rootDir, cfg.Pages.License.File)))
+		p := resolveRel(rootDir, cfg.Pages.License.File)
+		if st, err := os.Stat(p); err != nil {
+			errs = append(errs, fmt.Sprintf("pages.license.file does not exist: %s", p))
+		} else if st.IsDir() {
+			errs = append(errs, fmt.Sprintf("pages.license.file must be a file: %s", p))
 		}
 	}
 	if cfg.Pages.Privacy != nil && cfg.Pages.Privacy.File != "" {
-		if _, err := os.Stat(resolveRel(rootDir, cfg.Pages.Privacy.File)); err != nil {
-			errs = append(errs, fmt.Sprintf("pages.privacy.file does not exist: %s", resolveRel(rootDir, cfg.Pages.Privacy.File)))
+		p := resolveRel(rootDir, cfg.Pages.Privacy.File)
+		if st, err := os.Stat(p); err != nil {
+			errs = append(errs, fmt.Sprintf("pages.privacy.file does not exist: %s", p))
+		} else if st.IsDir() {
+			errs = append(errs, fmt.Sprintf("pages.privacy.file must be a file: %s", p))
 		}
 	}
 
@@ -2609,13 +2816,17 @@ func parseMinWindows(v string) (major, minor, build int, ok bool) {
 
 func findMakensis(override string) (string, error) {
 	if override != "" {
-		if _, err := os.Stat(override); err != nil {
+		st, err := os.Stat(override)
+		if err != nil {
 			return "", fmt.Errorf("specified makensis does not exist: %s", override)
+		}
+		if st.IsDir() {
+			return "", fmt.Errorf("specified makensis is a directory, not an executable: %s", override)
 		}
 		return filepath.Abs(override)
 	}
 	if env := os.Getenv("MAKENSIS"); env != "" {
-		if _, err := os.Stat(env); err == nil {
+		if st, err := os.Stat(env); err == nil && !st.IsDir() {
 			return filepath.Abs(env)
 		}
 	}
@@ -2688,13 +2899,31 @@ func applyTemplate(tpl string, vars map[string]string) string {
 }
 
 func resolveInstallDirTokensNSIS(tpl, appID, appName string) string {
-	r := strings.NewReplacer(
-		"${LOCALAPPDATA}", "$LOCALAPPDATA",
-		"${PROGRAMFILES}", "$PROGRAMFILES64",
-		"${appId}", escapeNSIS(appID),
-		"${appName}", escapeNSIS(appName),
-	)
-	return r.Replace(tpl)
+	var b strings.Builder
+	for i := 0; i < len(tpl); {
+		switch {
+		case strings.HasPrefix(tpl[i:], "${LOCALAPPDATA}"):
+			b.WriteString("$LOCALAPPDATA")
+			i += len("${LOCALAPPDATA}")
+		case strings.HasPrefix(tpl[i:], "${PROGRAMFILES}"):
+			b.WriteString("$PROGRAMFILES64")
+			i += len("${PROGRAMFILES}")
+		case strings.HasPrefix(tpl[i:], "${appId}"):
+			b.WriteString(escapeNSIS(appID))
+			i += len("${appId}")
+		case strings.HasPrefix(tpl[i:], "${appName}"):
+			b.WriteString(escapeNSIS(appName))
+			i += len("${appName}")
+		default:
+			if tpl[i] == '$' {
+				b.WriteString("$$") // literal dollar sign, not an NSIS variable
+			} else {
+				b.WriteByte(tpl[i])
+			}
+			i++
+		}
+	}
+	return b.String()
 }
 
 func resolveInstallDirTokensDisplay(tpl, appID, appName string) string {
@@ -2719,5 +2948,32 @@ func escapeNSIS(s string) string {
 	s = strings.ReplaceAll(s, `"`, `$\"`)
 	s = strings.ReplaceAll(s, "\r\n", `$\r$\n`)
 	s = strings.ReplaceAll(s, "\n", `$\r$\n`)
+	s = strings.ReplaceAll(s, "\r", `$\r`)
 	return s
+}
+
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if r < 32 || r == 127 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasInvalidFileChar(s string) bool {
+	return strings.ContainsAny(s, `<>:"/\|?*`) || hasControlRune(s)
+}
+
+const maxNSISPathChars = 259
+
+func pathLengthUTF16(s string) int {
+	return len(utf16.Encode([]rune(s)))
+}
+
+func checkNSISPath(path string) error {
+	if n := pathLengthUTF16(path); n > maxNSISPathChars {
+		return fmt.Errorf("path is too long for NSIS (%d characters, maximum %d): %s", n, maxNSISPathChars, path)
+	}
+	return nil
 }

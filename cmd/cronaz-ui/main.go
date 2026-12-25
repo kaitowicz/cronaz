@@ -81,18 +81,18 @@ type UIState struct {
 }
 
 type AppHost struct {
-	mu           sync.Mutex
-	w            webview2.WebView
-	uiDir        string
-	ipcDir       string
-	manifest     Manifest
-	state        UIState
-	currentIndex int
-	installing   bool
-	finished     bool
-	exePath      string
-	stopPoll     chan struct{}
-	stopBeat     chan struct{}
+	mu                 sync.Mutex
+	w                  webview2.WebView
+	uiDir              string
+	ipcDir             string
+	manifest           Manifest
+	state              UIState
+	currentIndex       int
+	installing         bool
+	finished           bool
+	exePath            string
+	stopPoll           chan struct{}
+	stopBeat           chan struct{}
 	beat               int
 	closed             bool
 	requirements       []RequirementCheck
@@ -399,7 +399,7 @@ func (h *AppHost) navigateByID(id string) bool {
 
 func (h *AppHost) startInstall() {
 	h.mu.Lock()
-	if h.installing || h.finished {
+	if h.installing || h.finished || h.onRequirements {
 		h.mu.Unlock()
 		return
 	}
