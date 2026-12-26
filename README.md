@@ -18,3 +18,9 @@ Docelowo robi to samo co [Paindabear/painda-wizard](https://github.com/Paindabea
 ## Status
 
 Szkielet. Kod będzie pisany etapami.
+
+## Licencje
+
+Kod cronaza jest na licencji MIT, opisanej w pliku [LICENSE](LICENSE).
+
+Wydania (release) zawierają w `tools/nsis` pakiet NSIS 3.x, którym cronaz buduje instalatory. NSIS jest na licencji zlib/libpng, a jego moduł LZMA na Common Public License 1.0 z wyjątkiem dla LZMA. Warunki tych licencji są w `tools/nsis/COPYING` w archiwum wydania. Szczegóły: https://nsis.sourceforge.io/License
