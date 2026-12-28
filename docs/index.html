@@ -96,6 +96,29 @@
     color: var(--ink-dim);
     animation: rise 1s .3s cubic-bezier(.2,1.2,.4,1) both;
   }
+  .dots {
+    cursor: pointer; border-bottom: 4px dotted rgba(232,237,242,.28);
+    transition: border-color .15s ease;
+  }
+  .dots:hover, .dots:focus-visible { border-bottom-color: rgba(232,237,242,.85); outline: none; }
+  #secret { display: none; max-width: 720px; margin: 36px auto 0; text-align: left; position: relative; z-index: 10; }
+  #secret.open { display: block; animation: rise .5s cubic-bezier(.2,1.2,.4,1) both; }
+  #secret .gib {
+    font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace; font-size: 14px; line-height: 1.8;
+    color: var(--ink-faint); word-break: break-word; margin-bottom: 26px;
+  }
+  #secret .inv {
+    padding: 26px 30px; border-radius: 8px; border: 1px solid var(--edge);
+    background: linear-gradient(180deg, #151a20, #0e1217);
+    box-shadow: 0 18px 44px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.06);
+    font-family: Georgia, "Times New Roman", serif; font-size: 15.5px; line-height: 1.85;
+    color: var(--steel-2); white-space: pre-line;
+  }
+  #secret .inv b {
+    display: block; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    font-size: 11px; font-weight: 800; letter-spacing: .2em; text-transform: uppercase;
+    color: var(--steel-3); margin-bottom: 14px;
+  }
   .cta { margin-top: 44px; display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; animation: rise 1s .45s cubic-bezier(.2,1.2,.4,1) both; }
   .btn {
     padding: 16px 36px; border-radius: 6px; font-size: 14px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; text-decoration: none;
@@ -245,8 +268,34 @@
 
 <header class="hero">
   <span class="kicker">NSIS × WebView2</span>
-  <h1>Installers<br>with htmsfjdso... style :3.</h1>
+  <h1>Installers<br>with htmsfjdso<span class="dots" id="dots" role="button" tabindex="0" aria-label="More">...</span> style :3.</h1>
   <p class="sub">cronaz turns any folder of files into a polished Windows installer — custom HTML/CSS/JS pages, shortcuts, uninstaller, registry entries. One JSON config, zero NSIS scripting.</p>
+  <div id="secret" aria-live="polite">
+    <div class="gib" id="gib"></div>
+    <div class="inv"><b>Inwokacja — Pan Tadeusz, Adam Mickiewicz</b>Litwo! Ojczyzno moja! ty jesteś jak zdrowie;
+Ile cię trzeba cenić, ten tylko się dowie,
+Kto cię stracił. Dziś piękność twą w całej ozdobie
+Widzę i opisuję, bo tęsknię po tobie.
+
+Panno Święta, co Jasnej bronisz Częstochowy
+I w Ostrej świecisz Bramie! Ty, co gród zamkowy
+Nowogródzki ochraniasz z jego wiernym ludem!
+Jak mnie dziecko do zdrowia powróciłaś cudem
+(Gdy od płaczącej matki pod Twoją opiekę
+Ofiarowany, martwą podniosłem powiekę;
+I zaraz mogłem pieszo do Twych świątyń progu
+Iść za wrócone życie podziękować Bogu),
+Tak nas powrócisz cudem na Ojczyzny łono.
+Tymczasem przenoś moją duszę utęsknioną
+Do tych pagórków leśnych, do tych łąk zielonych,
+Szeroko nad błękitnym Niemnem rozciągnionych;
+Do tych pól malowanych zbożem rozmaitem,
+Wyzłacanych pszenicą, posrebrzanych żytem;
+Gdzie bursztynowy świerzop, gryka jak śnieg biała,
+Gdzie panieńskim rumieńcem dzięcielina pała,
+A wszystko przepasane, jako wstążką, miedzą
+Zieloną, na niej z rzadka ciche grusze siedzą.</div>
+  </div>
   <div class="cta">
     <a class="btn" href="https://github.com/kaitowicz/cronaz/releases/latest">Download for Windows</a>
     <a class="btn ghost" href="https://github.com/kaitowicz/cronaz">View on GitHub</a>
@@ -284,6 +333,37 @@
 <footer>cronaz — MIT licensed · built with Go + NSIS + WebView2</footer>
 
 <script>
+// secret dots: reveal random letters + Pan Tadeusz invocation
+const dots = document.getElementById('dots');
+const secret = document.getElementById('secret');
+const gib = document.getElementById('gib');
+function randomLine() {
+  const chars = 'abcdefghijklmnopqrstuvwxyz';
+  let out = '';
+  const words = 4 + Math.floor(Math.random() * 4);
+  for (let w = 0; w < words; w++) {
+    const len = 4 + Math.floor(Math.random() * 7);
+    for (let i = 0; i < len; i++) out += chars[Math.floor(Math.random() * chars.length)];
+    if (w < words - 1) out += ' ';
+  }
+  return out + '...';
+}
+function toggleSecret() {
+  if (secret.classList.contains('open')) {
+    secret.classList.remove('open');
+    return;
+  }
+  const lines = [];
+  for (let i = 0; i < 3; i++) lines.push(randomLine());
+  const prev = gib.textContent ? gib.textContent + '\n' : '';
+  gib.textContent = prev + lines.join('\n');
+  secret.classList.add('open');
+}
+dots.addEventListener('click', toggleSecret);
+dots.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSecret(); }
+});
+
 // copy buttons
 document.querySelectorAll('.copy-btn').forEach(btn => {
   btn.addEventListener('click', async () => {
