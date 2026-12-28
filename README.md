@@ -15,6 +15,20 @@ Docelowo robi to samo co [Paindabear/painda-wizard](https://github.com/Paindabea
 - tryb cichy `/S` i `/D=ŚCIEŻKA`
 - podpisywanie kodu
 
+## Instalacja
+
+Wklej to w PowerShell — skrypt pobierze najnowsze wydanie, zainstaluje cronaz i doda go do PATH (od razu w tym samym oknie):
+
+```powershell
+irm https://kaitowicz.github.io/cronaz/install.ps1 | iex
+```
+
+Po zakończeniu możesz od razu budować instalator:
+
+```powershell
+cronaz build -c path/to/cronaz.json
+```
+
 ## Status
 
 Szkielet. Kod będzie pisany etapami.
