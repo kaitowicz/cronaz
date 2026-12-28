@@ -155,17 +155,33 @@
   }
   /* corner screws */
   .screw {
-    position: absolute; width: 7px; height: 7px; border-radius: 50%;
+    position: absolute; width: 11px; height: 11px; border-radius: 50%; cursor: pointer; z-index: 2;
     background: radial-gradient(circle at 35% 30%, #dfe6ee, #7b8896 55%, #2c333b 100%);
     box-shadow: inset 0 -1px 1px rgba(0,0,0,.6), 0 1px 1px rgba(0,0,0,.4);
+    transition: transform .35s cubic-bezier(.3,1.6,.5,1), box-shadow .2s ease, opacity .35s ease;
   }
   .screw::after {
-    content: ""; position: absolute; left: 1px; right: 1px; top: 50%; height: 1px; margin-top: -.5px;
+    content: ""; position: absolute; left: 2px; right: 2px; top: 50%; height: 1.5px; margin-top: -.75px;
     background: rgba(10,12,14,.8); transform: rotate(38deg);
     border-radius: 1px;
   }
-  .screw.tl { top: 9px; left: 9px; }
-  .screw.tr { top: 9px; right: 9px; }
+  .screw.tl { top: 8px; left: 8px; }
+  .screw.tr { top: 8px; right: 8px; }
+  .screw:hover, .screw:focus-visible {
+    outline: none; transform: scale(1.4) rotate(20deg);
+    box-shadow: inset 0 -1px 1px rgba(0,0,0,.6), 0 1px 1px rgba(0,0,0,.4), 0 0 12px rgba(232,237,242,.65);
+  }
+  .screw.out {
+    transform: translateY(-34px) rotate(620deg) scale(.35);
+    opacity: 0; pointer-events: none;
+  }
+  .card.hanging.from-right { animation: hangFromRight .9s cubic-bezier(.3,1.4,.5,1) both, swayRight 2.8s .9s ease-in-out infinite alternate; }
+  .card.hanging.from-left { animation: hangFromLeft .9s cubic-bezier(.3,1.4,.5,1) both, swayLeft 2.8s .9s ease-in-out infinite alternate; }
+  @keyframes hangFromRight { from { transform: rotate(0deg); } to { transform: rotate(8deg); } }
+  @keyframes swayRight { from { transform: rotate(5deg); } to { transform: rotate(9.5deg); } }
+  @keyframes hangFromLeft { from { transform: rotate(0deg); } to { transform: rotate(-8deg); } }
+  @keyframes swayLeft { from { transform: rotate(-5deg); } to { transform: rotate(-9.5deg); } }
+  .card.falling { will-change: transform, top, left; }
   .card:hover { transform: translateY(-5px); border-color: rgba(190,203,216,.32); box-shadow: 0 26px 60px rgba(0,0,0,.6), inset 0 1px 0 rgba(232,237,242,.12), inset 0 -14px 28px rgba(0,0,0,.35), 0 0 24px rgba(168,182,198,.06); }
   .card .ic {
     width: 46px; height: 46px; border-radius: 6px; margin-bottom: 20px;
@@ -323,6 +339,66 @@ function wireDots(dotsId, secretId, gibId) {
 }
 wireDots('dots', 'secret', 'gib');
 wireDots('dots2', 'secret2', 'gib2');
+
+// clickable screws: one screw out -> cards hangs and swings, both out -> card falls to the bottom
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function dropCard(card) {
+  const r = card.getBoundingClientRect();
+  card.classList.remove('hanging', 'from-left', 'from-right');
+  card.style.animation = 'none';
+  card.style.transition = 'none';
+  card.style.position = 'fixed';
+  card.style.left = r.left + 'px';
+  card.style.top = r.top + 'px';
+  card.style.width = r.width + 'px';
+  card.style.height = r.height + 'px';
+  card.style.margin = '0';
+  card.style.transformOrigin = 'center';
+  card.style.transform = 'rotate(0deg)';
+  card.style.zIndex = '40';
+  card.style.pointerEvents = 'none';
+  card.classList.add('falling');
+  const floor = Math.max(12, window.innerHeight - r.height - 18);
+  const maxLeft = Math.max(12, window.innerWidth - r.width - 12);
+  const endLeft = Math.min(maxLeft, Math.max(12, r.left + (Math.random() * 60 - 30)));
+  const endRot = Math.random() * 16 - 8;
+  const apply = () => {
+    card.style.transition = reduceMotion
+      ? 'none'
+      : 'top .8s cubic-bezier(.5,0,.85,.4), left .8s ease-out, transform .8s cubic-bezier(.5,0,.85,.4)';
+    card.style.top = floor + 'px';
+    card.style.left = endLeft + 'px';
+    card.style.transform = 'rotate(' + endRot + 'deg)';
+  };
+  if (reduceMotion) apply(); else requestAnimationFrame(() => requestAnimationFrame(apply));
+}
+
+document.querySelectorAll('.card').forEach(card => {
+  const screws = card.querySelectorAll('.screw');
+  if (!screws.length) return;
+  screws.forEach(screw => {
+    screw.setAttribute('role', 'button');
+    screw.setAttribute('tabindex', '0');
+    screw.setAttribute('aria-label', 'Unscrew');
+    const unscrew = () => {
+      if (screw.classList.contains('out')) return;
+      screw.classList.add('out');
+      const left = card.querySelectorAll('.screw:not(.out)');
+      if (left.length === 0) {
+        dropCard(card);
+        return;
+      }
+      const remaining = left[0];
+      const hangFromRight = remaining.classList.contains('tr');
+      card.style.transformOrigin = hangFromRight ? 'top right' : 'top left';
+      card.classList.add('hanging', hangFromRight ? 'from-right' : 'from-left');
+    };
+    screw.addEventListener('click', e => { e.stopPropagation(); unscrew(); });
+    screw.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); unscrew(); }
+    });
+  });
+});
 
 // copy buttons
 document.querySelectorAll('.copy-btn').forEach(btn => {
