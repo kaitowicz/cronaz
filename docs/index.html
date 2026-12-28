@@ -188,6 +188,8 @@
   pre .c { color:#66727f; }
   pre .p { color:#aeb9c6; font-weight:700; margin-right:12px; text-shadow: 0 0 8px rgba(174,185,198,.5); }
 
+  .cmd-label { max-width: 780px; margin: 0 auto 12px; font-size: 12px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; color: var(--steel-3); }
+  .cmd-wrap + .cmd-label { margin-top: 34px; }
   .cmd-wrap { max-width: 780px; margin: 0 auto; position: relative; }
   .cmd-wrap pre { max-width: none; padding-right: 104px; }
   .copy-btn {
@@ -266,32 +268,37 @@
 <section id="install">
   <div class="sec-title">Get started</div>
   <h2 class="sec-h">Thirty seconds to Setup.exe</h2>
+  <div class="cmd-label">1 · Install (PowerShell on Windows)</div>
   <div class="cmd-wrap">
-    <pre id="cmd-install"><span class="c"># paste this into PowerShell on Windows:</span>
-<span class="p">&gt;</span> <span id="cmd-install-line">irm https://kaitowicz.github.io/cronaz/install.ps1 | iex</span>
-<span class="c"># when it finishes, build right away:</span>
-<span class="p">&gt;</span> cronaz build -c path/to/cronaz.json</pre>
-    <button class="copy-btn" type="button" id="copy-install">Copy</button>
+    <pre><span class="p">&gt;</span> <span id="cmd-install-line">irm https://kaitowicz.github.io/cronaz/install.ps1 | iex</span></pre>
+    <button class="copy-btn" type="button" data-copy="cmd-install-line">Copy</button>
+  </div>
+
+  <div class="cmd-label">2 · Build an installer</div>
+  <div class="cmd-wrap">
+    <pre><span class="p">&gt;</span> <span id="cmd-build-line">cronaz build -c path/to/cronaz.json</span></pre>
+    <button class="copy-btn" type="button" data-copy="cmd-build-line">Copy</button>
   </div>
 </section>
 
 <footer>cronaz — MIT licensed · built with Go + NSIS + WebView2</footer>
 
 <script>
-// copy install command
-const copyBtn = document.getElementById('copy-install');
-copyBtn.addEventListener('click', async () => {
-  const text = document.getElementById('cmd-install-line').textContent.trim();
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch (e) {
-    const ta = document.createElement('textarea');
-    ta.value = text; document.body.appendChild(ta); ta.select();
-    document.execCommand('copy'); ta.remove();
-  }
-  copyBtn.textContent = 'Copied';
-  copyBtn.classList.add('ok');
-  setTimeout(() => { copyBtn.textContent = 'Copy'; copyBtn.classList.remove('ok'); }, 1600);
+// copy buttons
+document.querySelectorAll('.copy-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const text = document.getElementById(btn.dataset.copy).textContent.trim();
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove();
+    }
+    btn.textContent = 'Copied';
+    btn.classList.add('ok');
+    setTimeout(() => { btn.textContent = 'Copy'; btn.classList.remove('ok'); }, 1600);
+  });
 });
 
 // entrance animations
