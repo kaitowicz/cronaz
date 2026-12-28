@@ -249,7 +249,7 @@
 
 <header class="hero">
   <span class="kicker">NSIS × WebView2</span>
-  <h1>Installers<br>with htmsfjdso<span class="dots" id="dots" role="button" tabindex="0" aria-label="More">...</span><span id="secret"><span id="gib"></span> Litwo! Ojczyzno moja! ty jesteś jak zdrowie; Ile cię trzeba cenić, ten tylko się dowie, Kto cię stracił. Dziś piękność twą w całej ozdobie Widzę i opisuję, bo tęsknię po tobie. Panno Święta, co Jasnej bronisz Częstochowy I w Ostrej świecisz Bramie! Ty, co gród zamkowy Nowogródzki ochraniasz z jego wiernym ludem! Jak mnie dziecko do zdrowia powróciłaś cudem (Gdy od płaczącej matki pod Twoją opiekę Ofiarowany, martwą podniosłem powiekę; I zaraz mogłem pieszo do Twych świątyń progu Iść za wrócone życie podziękować Bogu), Tak nas powrócisz cudem na Ojczyzny łono. Tymczasem przenoś moją duszę utęsknioną Do tych pagórków leśnych, do tych łąk zielonych, Szeroko nad błękitnym Niemnem rozciągnionych; Do tych pól malowanych zbożem rozmaitem, Wyzłacanych pszenicą, posrebrzanych żytem; Gdzie bursztynowy świerzop, gryka jak śnieg biała, Gdzie panieńskim rumieńcem dzięcielina pała, A wszystko przepasane, jako wstążką, miedzą Zieloną, na niej z rzadka ciche grusze siedzą.</span> style :3.</h1>
+  <h1>Installers<br>with htmsfjdso<span class="dots" id="dots" role="button" tabindex="0" aria-label="More">...</span><span id="secret"><span id="gib"></span> Litwo! Ojczyzno moja! ty jesteś jak zdrowie; Ile cię trzeba cenić, ten tylko się dowie, Kto cię stracił. Dziś piękność twą w całej ozdobie Widzę i opisuję, bo tęsknię po tobie. Panno Święta, co Jasnej bronisz Częstochowy I w Ostrej świecisz Bramie! Ty, co gród zamkowy Nowogródzki ochraniasz z jego wiernym ludem! Jak mnie dziecko do zdrowia powróciłaś cudem (Gdy od płaczącej matki pod Twoją opiekę Ofiarowany, martwą podniosłem powiekę; I zaraz mogłem pieszo do Twych świątyń progu Iść za wrócone życie podziękować Bogu), Tak nas powrócisz cudem na Ojczyzny łono. Tymczasem przenoś moją duszę utęsknioną Do tych pagórków leśnych, do tych łąk zielonych, Szeroko nad błękitnym Niemnem rozciągnionych; Do tych pól malowanych zbożem rozmaitem, Wyzłacanych pszenicą, posrebrzanych żytem; Gdzie bursztynowy świerzop, gryka jak śnieg biała, Gdzie panieńskim rumieńcem dzięcielina pała, A wszystko przepasane, jako wstążką, miedzą Zieloną, na niej z rzadka ciche grusze siedzą. <span class="dots" id="dots2" role="button" tabindex="0" aria-label="More">...</span><span id="secret2"><span id="gib2"></span> Don't be afraid to catch feels, ride drop top and chase thrills, I know you ain't afraid to pop pills, baby, I know you ain't scared to catch feels — feels with me.</span></span> style :3</h1>
   <p class="sub">cronaz turns any folder of files into a polished Windows installer — custom HTML/CSS/JS pages, shortcuts, uninstaller, registry entries. One JSON config, zero NSIS scripting.</p>
   <div class="cta">
     <a class="btn" href="https://github.com/kaitowicz/cronaz/releases/latest">Download for Windows</a>
@@ -289,9 +289,6 @@
 
 <script>
 // secret dots: reveal random letters + Pan Tadeusz invocation
-const dots = document.getElementById('dots');
-const secret = document.getElementById('secret');
-const gib = document.getElementById('gib');
 function randomLine() {
   const chars = 'abcdefghijklmnopqrstuvwxyz';
   let out = '';
@@ -303,21 +300,29 @@ function randomLine() {
   }
   return out + '...';
 }
-function toggleSecret() {
-  if (secret.classList.contains('open')) {
-    secret.classList.remove('open');
-    return;
+function wireDots(dotsId, secretId, gibId) {
+  const dots = document.getElementById(dotsId);
+  const secret = document.getElementById(secretId);
+  const gib = document.getElementById(gibId);
+  if (!dots || !secret || !gib) return;
+  function toggle() {
+    if (secret.classList.contains('open')) {
+      secret.classList.remove('open');
+      return;
+    }
+    const lines = [];
+    for (let i = 0; i < 3; i++) lines.push(randomLine());
+    const prev = gib.textContent ? gib.textContent + ' ' : '';
+    gib.textContent = prev + lines.join(' ');
+    secret.classList.add('open');
   }
-  const lines = [];
-  for (let i = 0; i < 3; i++) lines.push(randomLine());
-  const prev = gib.textContent ? gib.textContent + ' ' : '';
-  gib.textContent = prev + lines.join(' ');
-  secret.classList.add('open');
+  dots.addEventListener('click', toggle);
+  dots.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+  });
 }
-dots.addEventListener('click', toggleSecret);
-dots.addEventListener('keydown', e => {
-  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSecret(); }
-});
+wireDots('dots', 'secret', 'gib');
+wireDots('dots2', 'secret2', 'gib2');
 
 // copy buttons
 document.querySelectorAll('.copy-btn').forEach(btn => {
