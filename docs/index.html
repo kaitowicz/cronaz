@@ -244,6 +244,65 @@
   .copy-btn:hover { transform: translateY(-1px); filter: brightness(1.07); }
   .copy-btn.ok { filter: brightness(1.05); }
 
+  /* ===== branding section ===== */
+  .brand-grid { display: grid; grid-template-columns: minmax(320px, 460px) 1fr; gap: 56px; align-items: center; max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+  @media (max-width: 900px) { .brand-grid { grid-template-columns: 1fr; gap: 40px; } }
+
+  .mock-window {
+    border-radius: 10px; overflow: hidden;
+    background: linear-gradient(180deg, #1b2026, #10141a);
+    border: 1px solid var(--edge);
+    box-shadow: 0 30px 70px rgba(0,0,0,.55), inset 0 1px 0 rgba(232,237,242,.1);
+    transform: perspective(1200px) rotateY(-7deg) rotateX(2deg);
+    transition: transform .4s ease;
+  }
+  .mock-window:hover { transform: perspective(1200px) rotateY(0deg) rotateX(0deg); }
+  .mock-titlebar {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 14px;
+    background: linear-gradient(180deg, #242b33, #171c22);
+    border-bottom: 1px solid var(--edge);
+    font-size: 12px; font-weight: 700; letter-spacing: .04em; color: var(--steel-1);
+  }
+  .mock-dots { display: flex; gap: 6px; }
+  .mock-dots i { width: 10px; height: 10px; border-radius: 50%; background: #3a4550; box-shadow: inset 0 1px 1px rgba(255,255,255,.15); }
+  .mock-dots i:nth-child(1) { background: #e0655a; } .mock-dots i:nth-child(2) { background: #e0b45a; } .mock-dots i:nth-child(3) { background: #6fcf7a; }
+  .mock-titlebar img { width: 16px; height: 16px; filter: brightness(0) invert(1); }
+  .mock-body { display: grid; grid-template-columns: 108px 1fr; min-height: 300px; }
+  .mock-side {
+    background: linear-gradient(180deg, #141920, #0e1217);
+    border-right: 1px solid var(--edge);
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+    padding: 22px 10px;
+  }
+  .mock-side img.logo { width: 52px; height: 52px; filter: drop-shadow(0 4px 10px rgba(0,0,0,.5)); }
+  .mock-side .step { width: 100%; padding: 7px 8px; border-radius: 5px; font-size: 10.5px; font-weight: 700; color: var(--steel-3); text-align: center; letter-spacing: .04em; }
+  .mock-side .step.on { background: linear-gradient(135deg, rgba(79,143,247,.25), rgba(92,184,255,.15)); color: #8fc1ff; border: 1px solid rgba(79,143,247,.35); }
+  .mock-main { padding: 20px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .mock-h { font-size: 15px; font-weight: 800; color: var(--steel-1); letter-spacing: .01em; }
+  .mock-p { font-size: 11.5px; line-height: 1.55; color: var(--ink-dim); }
+  .mock-field {
+    border: 1px solid rgba(190,203,216,.25); border-radius: 5px;
+    background: #0d1014; padding: 8px 10px;
+    font-size: 11px; color: var(--steel-2); font-family: Consolas, monospace;
+    box-shadow: inset 0 2px 6px rgba(0,0,0,.5);
+  }
+  .mock-progress { height: 8px; border-radius: 4px; background: #0d1014; border: 1px solid rgba(190,203,216,.18); overflow: hidden; box-shadow: inset 0 2px 5px rgba(0,0,0,.55); }
+  .mock-progress i { display: block; height: 100%; width: 62%; border-radius: 4px; background: linear-gradient(90deg, #4f8ff7, #5cb8ff); box-shadow: 0 0 10px rgba(79,143,247,.6); }
+  .mock-btns { display: flex; gap: 8px; margin-top: auto; }
+  .mock-btn { padding: 7px 16px; border-radius: 5px; font-size: 10.5px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
+  .mock-btn.pri { color: #fff; background: linear-gradient(180deg, #5b9dff, #2f6fd0); border: 1px solid #7db4ff; box-shadow: 0 4px 12px rgba(47,111,208,.45), inset 0 1px 0 rgba(255,255,255,.35); }
+  .mock-btn.sec { color: var(--steel-1); background: linear-gradient(180deg, #2a313a, #1a2027); border: 1px solid rgba(190,203,216,.3); }
+  .mock-tag { position: absolute; }
+
+  .brand-info h3 { font-size: clamp(24px,3vw,34px); font-weight: 900; letter-spacing: -.01em; text-transform: uppercase; margin-bottom: 18px; color: var(--steel-1); }
+  .brand-info ul { list-style: none; display: flex; flex-direction: column; gap: 12px; margin-bottom: 22px; }
+  .brand-info li { font-size: 14.5px; line-height: 1.6; color: var(--ink-dim); padding-left: 26px; position: relative; }
+  .brand-info li::before { content: "◆"; position: absolute; left: 0; top: 1px; color: var(--steel-3); font-size: 11px; }
+  .brand-info code { font-family: "Cascadia Code", Consolas, monospace; font-size: 12.5px; color: #8fc1ff; background: #141920; border: 1px solid var(--edge); border-radius: 4px; padding: 1px 6px; }
+  .brand-swatches { display: flex; gap: 10px; margin-top: 4px; }
+  .brand-swatches i { width: 26px; height: 26px; border-radius: 6px; border: 1px solid rgba(190,203,216,.3); box-shadow: inset 0 1px 0 rgba(255,255,255,.15), 0 4px 10px rgba(0,0,0,.4); }
+
   footer { text-align:center; padding: 52px 24px 80px; color:var(--ink-faint); font-size:13px; letter-spacing:.04em; position:relative; z-index:10; }
 
   @keyframes drop { from { opacity:0; transform: translateY(-18px) scale(.96); } to { opacity:1; transform:none; } }
@@ -634,6 +693,7 @@
   </div>
   <div class="links">
     <a href="#features">Features</a>
+    <a href="#branding">Branding</a>
     <a href="#install">Install</a>
     <a href="https://github.com/kaitowicz/cronaz/releases">Releases</a>
   </div>
@@ -656,8 +716,55 @@
     <div class="card reveal"><span class="screw tl"></span><span class="screw tr"></span><div class="ic">&#x25C8;</div><h3>Custom UI</h3><p>Build installer pages in plain HTML/CSS/JS rendered through WebView2 — gradients, animations, your brand.</p></div>
     <div class="card reveal"><span class="screw tl"></span><span class="screw tr"></span><div class="ic">&#x2699;&#xFE0E;</div><h3>Two engines</h3><p>Classic NSIS or CRNZ1 — our own Odin-built self-extracting engine with chunked LZMA. Full WebView2 wizard, quick mode, or /S silent.</p></div>
     <div class="card reveal"><span class="screw tl"></span><span class="screw tr"></span><div class="ic">&#x2713;</div><h3>Verified installs</h3><p>Every payload file is checked after extraction — missing files surface as errors, never silent failures.</p></div>
-    <div class="card reveal"><span class="screw tl"></span><span class="screw tr"></span><div class="ic">&#x2726;</div><h3>Branding</h3><p>Colors, logo and .ico icon flow from cronaz.json straight into the generated installer.</p></div>
     <div class="card reveal"><span class="screw tl"></span><span class="screw tr"></span><div class="ic">&#x2328;&#xFE0E;</div><h3>One command</h3><p>cronaz build -c cronaz.json → Setup.exe. cronaz install puts it on your PATH.</p></div>
+  </div>
+</section>
+
+<section id="branding">
+  <div class="brand-grid">
+    <div class="mock-window reveal">
+      <div class="mock-titlebar">
+        <span class="mock-dots"><i></i><i></i><i></i></span>
+        <img src="cronaz.svg" alt="">
+        <span>My App 1.0.0 — Instalator</span>
+      </div>
+      <div class="mock-body">
+        <div class="mock-side">
+          <img class="logo" src="cronaz.svg" alt="">
+          <div class="step on">Welcome</div>
+          <div class="step">License</div>
+          <div class="step">Options</div>
+          <div class="step">Install</div>
+          <div class="step">Done</div>
+        </div>
+        <div class="mock-main">
+          <div class="mock-h">Welcome to My App</div>
+          <div class="mock-p">This wizard will install My App 1.0.0 on your computer.</div>
+          <div class="mock-field">C:\Users\you\AppData\Local\Programs\My App</div>
+          <div class="mock-progress"><i></i></div>
+          <div class="mock-btns">
+            <span class="mock-btn sec">Cancel</span>
+            <span class="mock-btn pri">Install</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="brand-info reveal">
+      <h3>Your installer, your brand</h3>
+      <ul>
+        <li><b>app.name / version / publisher / tagline</b> — title bar, welcome page, Add/Remove Programs entry.</li>
+        <li><b>branding.logo</b> — SVG/PNG shown in the wizard sidebar and finish page.</li>
+        <li><b>branding.icon</b> — <code>.ico</code> for Setup.exe, shortcuts and the taskbar.</li>
+        <li><b>Page CSS</b> — full control: your own classes, colors, animations. The page↔engine contract is just <code>data-cronaz-*</code> attributes and <code>window.cronaz</code>.</li>
+        <li><b>requirements page</b> — your own HTML shown when hardware checks warn or block.</li>
+      </ul>
+      <div class="brand-swatches">
+        <i style="background:linear-gradient(135deg,#4f8ff7,#5cb8ff)"></i>
+        <i style="background:linear-gradient(135deg,#1f8bff,#5cb8ff)"></i>
+        <i style="background:linear-gradient(135deg,#7c5cff,#4f8ff7)"></i>
+        <i style="background:linear-gradient(135deg,#ff7a59,#ffc46b)"></i>
+      </div>
+    </div>
   </div>
 </section>
 
