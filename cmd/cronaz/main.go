@@ -1330,7 +1330,7 @@ const bridgeJS = `/* cronaz-bridge.js — bridge between .html.cronaz pages and 
 })();
 `
 
-const version = "0.2.1"
+const version = "0.3.0"
 
 const pageFileExt = ".html.cronaz"
 
@@ -1494,6 +1494,9 @@ func cmdBuild(args []string) error {
 	keepUI := fs.Bool("keep-ui", false, "keep the rendered ui/ folder in the output directory (HTML preview)")
 	verbose := fs.Bool("verbose", false, "print every build step, command and file")
 	quiet := fs.Bool("quiet", false, "print only the final result and errors")
+	engineKind := fs.String("engine", "nsis", "installer engine: nsis (default) or crnz1 (Odin self-extracting stub)")
+	engineDir := fs.String("engine-dir", "", "path to the CRNZ1 engine directory (default: auto-detect)")
+	odinPath := fs.String("odin", "odin", "path to the odin compiler (crnz1 engine only, built if binaries are missing)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -1542,6 +1545,13 @@ func cmdBuild(args []string) error {
 	}
 	log.info("validation: OK (app=%s %s, ui.mode=%s, install.mode=%s)", cfg.App.Name, cfg.App.Version, cfg.UI.Mode, cfg.Install.Mode)
 	log.detail("app.id=%s publisher=%s pages.dir=%s", cfg.App.ID, cfg.App.Publisher, displayPath(rootDir, resolveRel(rootDir, cfg.Pages.Dir)))
+
+	if *engineKind == "crnz1" {
+		return buildCRNZ1Installer(cfg, absConfig, rootDir, *engineDir, *odinPath, *uiHostOverride, log, t0, level)
+	}
+	if *engineKind != "nsis" {
+		return fmt.Errorf("unknown --engine %q (want nsis or crnz1)", *engineKind)
+	}
 	if cfg.Requirements != nil {
 		log.detail("requirements: mode=%s minWindows=%s arch=%v minRamMb=%d minDiskMb=%d", cfg.Requirements.Mode, cfg.Requirements.MinWindows, cfg.Requirements.Arch, cfg.Requirements.MinRamMb, cfg.Requirements.MinDiskMb)
 	}
@@ -1851,6 +1861,273 @@ func cmdBuild(args []string) error {
 	return nil
 }
 
+// buildCRNZ1Installer produces a self-extracting installer with the CRNZ1
+// engine (engine/ in Odin): payload is packed into a .crnz container and
+// appended to the crnz-stub.exe overlay. ui.mode=full embeds the WebView2
+// host + rendered pages under __runtime__/ so the stub can run the same
+// wizard IPC as the NSIS backend; ui.mode=quick (or /S) installs silently.
+func buildCRNZ1Installer(cfg Config, absConfig, rootDir, engineDirFlag, odinFlag, uiHostOverride string, log *buildLog, t0 time.Time, level int) error {
+	engineDir, err := findEngineDir(engineDirFlag)
+	if err != nil {
+		return err
+	}
+	log.info("engine: crnz1 (%s)", displayPath("", engineDir))
+
+	uiMode := cfg.UI.Mode
+	if uiMode == "" {
+		uiMode = "full"
+	}
+	if uiMode == "wizard" {
+		return fmt.Errorf("crnz1 engine does not support ui.mode=wizard (nsDialogs fallback); use full or quick")
+	}
+
+	payloadDir := resolveRel(rootDir, cfg.Payload.From)
+	payloadItems, _, payloadSizeKB, err := collectPayloadItems(payloadDir)
+	if err != nil {
+		return err
+	}
+	var payloadBytes int64
+	for _, it := range payloadItems {
+		payloadBytes += it.SizeBytes
+	}
+	log.info("payload: %s (%d items, %s)", displayPath(rootDir, payloadDir), len(payloadItems), humanBytes(payloadBytes))
+
+	outDir := resolveRel(rootDir, cfg.BuildDist.Dir)
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return fmt.Errorf("cannot create output directory: %w", err)
+	}
+	tmpDir, err := os.MkdirTemp("", "cronaz-crnz-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	packExe, stubExe, err := ensureCRNZEngine(engineDir, odinFlag, log)
+	if err != nil {
+		return err
+	}
+
+	// stage = payload tree + branding icon + install.json
+	stageDir := filepath.Join(tmpDir, "stage")
+	if err := copyDir(payloadDir, stageDir); err != nil {
+		return fmt.Errorf("cannot stage payload: %w", err)
+	}
+
+	iconFile := ""
+	if cfg.Branding.Icon != "" {
+		iconSrc := resolveRel(rootDir, cfg.Branding.Icon)
+		if st, err := os.Stat(iconSrc); err != nil || st.IsDir() {
+			return fmt.Errorf("branding.icon does not exist or is not a file: %s", iconSrc)
+		}
+		iconFile = pickIconFileName(payloadDir)
+		if err := copyFile(iconSrc, filepath.Join(stageDir, iconFile)); err != nil {
+			return fmt.Errorf("cannot stage icon: %w", err)
+		}
+	}
+
+	desktopShortcut := true
+	if cfg.Install.DesktopShortcut != nil {
+		desktopShortcut = *cfg.Install.DesktopShortcut
+	}
+	startMenuShortcut := true
+	if cfg.Install.StartMenuShortcut != nil {
+		startMenuShortcut = *cfg.Install.StartMenuShortcut
+	}
+	runAfterInstall := true
+	if cfg.Pages.Finish != nil && cfg.Pages.Finish.RunApp != nil {
+		runAfterInstall = *cfg.Pages.Finish.RunApp
+	}
+
+	// full UI: embed the WebView2 host + rendered pages as __runtime__/*
+	if uiMode == "full" {
+		runtimeUI := filepath.Join(stageDir, "__runtime__", "cronaz-ui")
+		pageCount, err := stageUIPages(cfg, rootDir, runtimeUI)
+		if err != nil {
+			return err
+		}
+		uiHostExe, err := resolveOrBuildUIHost(uiHostOverride, tmpDir, log)
+		if err != nil {
+			return err
+		}
+		if err := copyFile(uiHostExe, filepath.Join(stageDir, "__runtime__", "cronaz-ui.exe")); err != nil {
+			return fmt.Errorf("cannot stage cronaz-ui.exe: %w", err)
+		}
+		log.info("ui runtime: %d pages + cronaz-ui.exe staged under __runtime__/", pageCount)
+	}
+
+	exeDetectPS, exeKillPS := scriptProcessCommands(cfg.Payload.Executable)
+	exeImageName := filepath.Base(cfg.Payload.Executable)
+
+	installCfg := map[string]any{
+		"app_id":              cfg.App.ID,
+		"app_name":            cfg.App.Name,
+		"version":             cfg.App.Version,
+		"description":         cfg.App.Tagline,
+		"publisher":           cfg.App.Publisher,
+		"install_dir":         cfg.Install.DefaultDir, // raw ${} template — resolved by the stub on the target machine
+		"mode":                cfg.Install.Mode,
+		"executable":          filepath.ToSlash(cfg.Payload.Executable),
+		"run_after_install":   runAfterInstall,
+		"desktop_shortcut":    desktopShortcut,
+		"start_menu_shortcut": startMenuShortcut,
+		"icon_file":           iconFile,
+		"ui_mode":             uiMode,
+		"exe_image_name":      exeImageName,
+		"exe_detect_ps":       exeDetectPS,
+		"exe_kill_ps":         exeKillPS,
+		"requirements":        cfg.Requirements,
+	}
+	installJSON, err := json.MarshalIndent(installCfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(stageDir, "install.json"), installJSON, 0o644); err != nil {
+		return fmt.Errorf("cannot write install.json: %w", err)
+	}
+
+	filename := applyTemplate(cfg.BuildDist.Filename, map[string]string{
+		"name":    strings.ReplaceAll(cfg.App.Name, " ", "-"),
+		"version": cfg.App.Version,
+	})
+	outFile := filepath.Join(outDir, filename)
+
+	stagedBytes := dirSizeBytes(stageDir)
+
+	payloadCRNZ := filepath.Join(tmpDir, "payload.crnz")
+	packArgs := []string{stageDir, payloadCRNZ, "--chunk-mb", "64", "--level", "9", "--threads", "4"}
+	log.info("crnz-pack: %s", displayPath(rootDir, packExe))
+	packCmd := exec.Command(packExe, packArgs...)
+	packOut, packErr := packCmd.CombinedOutput()
+	if level >= logVerbose {
+		fmt.Fprint(os.Stderr, string(packOut))
+	}
+	if packErr != nil {
+		return fmt.Errorf("crnz-pack failed: %w\n%s", packErr, packOut)
+	}
+
+	stubBytes, err := os.ReadFile(stubExe)
+	if err != nil {
+		return fmt.Errorf("cannot read stub: %w", err)
+	}
+	payloadBytes2, err := os.ReadFile(payloadCRNZ)
+	if err != nil {
+		return fmt.Errorf("cannot read payload: %w", err)
+	}
+	installer := make([]byte, 0, len(stubBytes)+len(payloadBytes2))
+	installer = append(installer, stubBytes...)
+	installer = append(installer, payloadBytes2...)
+	if err := os.WriteFile(outFile, installer, 0o755); err != nil {
+		return fmt.Errorf("cannot write installer: %w", err)
+	}
+
+	st, err := os.Stat(outFile)
+	if err != nil {
+		return fmt.Errorf("output file not found %s: %w", outFile, err)
+	}
+	elapsed := time.Since(t0).Round(time.Millisecond)
+	if level == logQuiet {
+		fmt.Fprintf(os.Stdout, "cronaz: %s (%s, %d bytes) in %s\n", displayPath(rootDir, outFile), humanBytes(st.Size()), st.Size(), elapsed)
+	} else {
+		log.info("installer: %s (%s, %d bytes)", displayPath(rootDir, outFile), humanBytes(st.Size()), st.Size())
+		log.info("payload crnz: %s (%s, %.1f%% of staged raw)", displayPath(rootDir, payloadCRNZ), humanBytes(int64(len(payloadBytes2))), 100*float64(len(payloadBytes2))/float64(max(stagedBytes, 1)))
+		log.info("build time: %s", elapsed)
+		if uiMode == "full" {
+			log.info("note: crnz1 installer uses the WebView2 wizard (ui.mode=full); /S installs silently")
+		} else {
+			log.info("note: crnz1 installer runs silently on launch (ui.mode=quick); /S also accepted")
+		}
+	}
+	_ = payloadSizeKB
+	return nil
+}
+
+// ensureCRNZEngine locates (or builds) crnz-pack.exe and crnz-stub.exe
+// plus the prebuilt lzma_sdk.obj the Odin binaries link against.
+func ensureCRNZEngine(engineDir, odinFlag string, log *buildLog) (packExe, stubExe string, err error) {
+	objPath := filepath.Join(engineDir, "third_party", "lzma_sdk.obj")
+	packExe = filepath.Join(engineDir, "pack", "crnz-pack.exe")
+	stubExe = filepath.Join(engineDir, "stub", "crnz-stub.exe")
+
+	needBuild := false
+	for _, p := range []string{packExe, stubExe, objPath} {
+		if _, err := os.Stat(p); err != nil {
+			needBuild = true
+			break
+		}
+	}
+	if !needBuild {
+		// Rebuild when engine sources are newer than the binaries.
+		stubInfo, err := os.Stat(stubExe)
+		if err != nil {
+			needBuild = true
+		} else {
+			entries, _ := os.ReadDir(filepath.Join(engineDir, "stub"))
+			for _, e := range entries {
+				if filepath.Ext(e.Name()) != ".odin" {
+					continue
+				}
+				info, err := e.Info()
+				if err == nil && info.ModTime().After(stubInfo.ModTime()) {
+					needBuild = true
+					break
+				}
+			}
+		}
+	}
+	if !needBuild {
+		return packExe, stubExe, nil
+	}
+
+	odinPath, err := exec.LookPath(odinFlag)
+	if err != nil {
+		return "", "", fmt.Errorf("CRNZ1 engine binaries missing and odin not found on PATH (use --odin): %w", err)
+	}
+	log.info("engine: building CRNZ1 binaries with %s", odinPath)
+
+	if _, err := os.Stat(objPath); err != nil {
+		bat := filepath.Join(engineDir, "build_lzma_sdk.bat")
+		log.info("engine: compiling lzma_sdk.obj via %s", displayPath("", bat))
+		cmd := exec.Command("cmd", "/c", `call "`+bat+`"`)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", "", fmt.Errorf("build_lzma_sdk.bat failed: %w\n%s", err, out)
+		}
+	}
+
+	for _, pkg := range []struct {
+		dir, out string
+		windows  bool
+	}{
+		{filepath.Join(engineDir, "pack"), packExe, false},
+		{filepath.Join(engineDir, "stub"), stubExe, true},
+	} {
+		args := []string{
+			"build", pkg.dir,
+			"-collection:engine=" + engineDir,
+			"-out:" + pkg.out,
+			"-o:speed",
+			"-extra-linker-flags:" + objPath,
+		}
+		if pkg.windows {
+			// GUI-subsystem stub: no console window, children spawned
+			// hidden via CREATE_NO_WINDOW (see engine/stub/winproc.odin).
+			args = append(args, "-subsystem:windows")
+		}
+		log.info("engine: odin %s", strings.Join(args, " "))
+		cmd := exec.Command(odinPath, args...)
+		cmd.Dir = rootDirForOdin(engineDir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", "", fmt.Errorf("odin build %s failed: %w\n%s", pkg.dir, err, out)
+		}
+	}
+	return packExe, stubExe, nil
+}
+
+func rootDirForOdin(engineDir string) string {
+	// engineDir is <root>/engine; odin collection path is relative to cwd,
+	// so run from the parent of engineDir with a relative collection path.
+	return filepath.Dir(engineDir)
+}
+
 func defaultInstallDir() (string, error) {
 	lad := os.Getenv("LOCALAPPDATA")
 	if lad == "" {
@@ -1932,6 +2209,13 @@ func cmdInstall(args []string) error {
 	nsisDst := filepath.Join(target, "tools", "nsis")
 	if err := copyDir(nsisDir, nsisDst); err != nil {
 		return fmt.Errorf("failed to copy NSIS: %w", err)
+	}
+	if engineDir, err := findEngineDir(""); err == nil {
+		if err := copyDir(engineDir, filepath.Join(target, "engine")); err != nil {
+			return fmt.Errorf("failed to copy CRNZ1 engine: %w", err)
+		}
+	} else {
+		fmt.Printf("cronaz: note: %v\n", err)
 	}
 
 	fmt.Printf("cronaz: installed to %s\n", target)
@@ -2912,6 +3196,53 @@ func parseMinWindows(v string) (major, minor, build int, ok bool) {
 	return 0, 0, 0, false
 }
 
+// findEngineDir locates the CRNZ1 engine checkout. An explicit --engine-dir
+// wins; otherwise it searches next to the cronaz executable and in the
+// current directory (same layout as findNSISDir/findMakensis).
+func findEngineDir(override string) (string, error) {
+	valid := func(dir string) bool {
+		if st, err := os.Stat(filepath.Join(dir, "crnz1", "crnz1.odin")); err == nil && !st.IsDir() {
+			return true
+		}
+		// prebuilt-only layout: pack + stub binaries without sources
+		for _, p := range []string{
+			filepath.Join(dir, "pack", "crnz-pack.exe"),
+			filepath.Join(dir, "stub", "crnz-stub.exe"),
+			filepath.Join(dir, "third_party", "lzma_sdk.obj"),
+		} {
+			if _, err := os.Stat(p); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+	if override != "" {
+		abs, err := filepath.Abs(override)
+		if err != nil {
+			return "", fmt.Errorf("invalid --engine-dir: %w", err)
+		}
+		if !valid(abs) {
+			return "", fmt.Errorf("--engine-dir does not look like a CRNZ1 engine directory: %s", abs)
+		}
+		return abs, nil
+	}
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "engine"),
+			filepath.Join(exeDir, "..", "engine"),
+		)
+	}
+	candidates = append(candidates, "engine")
+	for _, c := range candidates {
+		if valid(c) {
+			return filepath.Abs(c)
+		}
+	}
+	return "", errors.New("CRNZ1 engine not found (checked --engine-dir, <exe>/engine, <exe>/../engine and ./engine)")
+}
+
 func findMakensis(override string) (string, error) {
 	if override != "" {
 		st, err := os.Stat(override)
@@ -2960,6 +3291,20 @@ func findMakensis(override string) (string, error) {
 	}
 
 	return "", errors.New("makensis.exe not found (checked --makensis, MAKENSIS, tools/nsis/makensis.exe, PATH and Program Files)")
+}
+
+func dirSizeBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, err := d.Info(); err == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 func copyFile(src, dst string) error {

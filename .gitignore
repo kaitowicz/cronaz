@@ -7,3 +7,8 @@ dist-installer/
 .freebuff/
 dist-*/
 __pycache__/
+
+# CRNZ1 engine: vendored LZMA SDK sources ARE tracked (dir name collides
+# with the root third_party/ ignore rule); the compiled obj is not.
+!engine/third_party/
+engine/third_party/lzma_sdk.obj
